@@ -197,6 +197,12 @@ fn library_contracts_supply_outputs_and_reject_different_assertions() {
             .as_ref()
             .unwrap();
         assert_eq!(step.runtime.family(), family);
+        let mut tracked = body.clone();
+        tracked["steps"][0]["outputs"] =
+            json!({"count":{"type":"integer","required":true,"metric":true}});
+        let compiled =
+            compile_with_functions(&document(tracked), &Default::default(), &opts).unwrap();
+        assert_eq!(compiled.ir().metric_outputs().count(), 1);
         for (key, path) in [
             ("inputs", "/spec/steps/0/run/inputs"),
             ("outputs", "/spec/steps/0/outputs"),
@@ -299,7 +305,7 @@ impl SyntaxValidator for ReviewedSyntax {
 fn reviewed_library_pins_round_trip_and_participate_in_the_hash() {
     let spec = document(json!({
         "functions":{"count":"./lib/count.ts"},
-        "steps":[{"id":"main", "environment":"worker", "run":{"function":"count"}, "with":{"quantity":1}}]
+        "steps":[{"id":"main", "environment":"worker", "run":{"function":"count"}, "with":{"quantity":1}, "outputs":{"count":{"type":"integer","required":true,"metric":true}}}]
     }));
     let entries = [library(RuntimeFamily::Node)];
     let bytes = [(source_digest(TS_LIBRARY), TS_LIBRARY.into())].into();
@@ -333,6 +339,7 @@ fn reviewed_library_pins_round_trip_and_participate_in_the_hash() {
     };
     let compiled = reviewed(&pins).unwrap();
     let replayed = restore(compiled.snapshot_bytes()).unwrap();
+    assert_eq!(replayed.ir().metric_outputs().count(), 1);
     assert_eq!(compiled.hash(), replayed.hash());
     assert_eq!(compiled.snapshot_bytes(), replayed.snapshot_bytes());
     assert!(replayed.admit_function_run().is_ok());

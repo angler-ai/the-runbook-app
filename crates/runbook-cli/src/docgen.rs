@@ -190,7 +190,14 @@ fn command(cmd: &Command, parents: &[&str]) -> Value {
     let args: Vec<Value> = cmd
         .get_arguments()
         .filter(|a| !a.is_hide_set())
-        .filter(|a| !matches!(a.get_id().as_str(), "help" | "version"))
+        // A real option can have the same name as a built-in flag,
+        // for example the repeatable --version filter on metrics.
+        .filter(|a| {
+            !matches!(
+                a.get_action(),
+                ArgAction::Help | ArgAction::HelpShort | ArgAction::HelpLong | ArgAction::Version
+            )
+        })
         .map(|argument| arg(argument, parents.is_empty()))
         .collect();
     let subcommands: Vec<Value> = cmd
@@ -281,6 +288,8 @@ mod tests {
             times: u32,
             #[arg(long, hide = true)]
             secret: bool,
+            #[arg(long)]
+            version: Vec<u32>,
         },
         #[command(hide = true)]
         Hidden,
@@ -358,7 +367,12 @@ mod tests {
             .iter()
             .map(|a| a["id"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["target", "times"], "hidden args are skipped");
+        assert_eq!(
+            ids,
+            ["target", "times", "version"],
+            "hidden args are skipped"
+        );
+        assert_eq!(go["args"][2]["multiple"], true);
         assert_eq!(go["args"][0]["positional"], true);
         assert_eq!(go["args"][0]["required"], true);
         assert_eq!(go["args"][1]["default"][0], "3");

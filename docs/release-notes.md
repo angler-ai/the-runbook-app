@@ -2,6 +2,103 @@
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.7.0
+
+Released 2026-12-28.
+
+Answer questions in Slack, chart results across runs and give sponsored
+agents permission to handle everyday work. Read the
+[upgrade steps](#upgrading-to-070) before enabling the new formats.
+
+### Slack agents
+
+- **Connect a Slack app.** Organization admins can add apps in
+  **Organization settings → Slack apps** and choose which projects can
+  use them. Existing server-wide Slack notifications and approvals keep
+  their settings. The audit log records who changed each app.
+- **Answer questions in a thread.** Choose **New runbook → From a template
+  → Slack agent** to route questions to read-only project agents. The
+  template records triage and verification as metrics. You can also add
+  a Slack trigger in the builder or under `spec.triggers.slack`.
+- **Follow-ups** start off. When enabled, a thread can start up to 60
+  follow-up runs per day. A batch of messages counts as one run. Mentions
+  and direct messages get a notice after ten minutes waiting behind a run.
+  An unmentioned follow-up with an empty answer stays silent.
+- Archiving a runbook releases its Slack routes. Restoring it checks that
+  those routes are still available.
+
+### Run metrics
+
+- Choose **Track as metric** in the builder or set `metric: true` on a step
+  output and publish a new version. Only subsequent runs of marked
+  versions contribute values.
+- Open **Metrics** on the runbook to chart results by day or month, inspect
+  the contributing runs and export CSV. Run permissions apply. Marked
+  values remain available after run details expire. The CLI provides
+  `runbook metrics summary` and `runbook metrics values`. MCP provides
+  `get_runbook_metrics`.
+
+### Agents, CLI and MCP
+
+- **Everyday actions for agents** start off. An organization owner with
+  fresh MFA can allow sponsored agents to comment, reassign non-approval
+  steps, test drafts without functions and create projects and teams.
+  Sponsor permissions and token limits apply. Check the effective setting
+  with `runbook org agent-actions` or `get_agent_actions`.
+- **CLI and MCP** now cover run continuation, comments, reassignment,
+  late results, draft tests, organization analytics, Slack apps, schedules,
+  Git reviews, function receipts and more runner settings. OAuth and agent
+  tokens see a smaller catalog. A personal login also shows tools for
+  people. Browser approvals, vault key changes, trigger security changes,
+  Git detachment and secret issuance stay with people.
+
+### Runners and paging
+
+- **Connection limits.** Native agents can use up to 200 managed requests
+  and 32 MiB of responses per step.
+- **PagerDuty** is available in **Add connection** on native runners.
+  In **Webhooks → Page on failed runs**, review the function, choose
+  runbooks, tags and severity, and confirm the webhook. Turning paging off
+  leaves the function in the library. **Functions → From template** also
+  offers trigger, resolve and failed-run drafts.
+
+### Upgrading to 0.7.0
+
+1. **Plan the rollout.** No downtime is expected. The core and runner
+   migrations add only new tables and their indexes. Back up both databases.
+   On busy installations, roll out the idle notification queue fix to every
+   replica before migrating. A lock timeout reports the blocking relation,
+   application name and transaction age.
+2. **Prepare GKE.** Install Python 3.8+ and `gke-gcloud-auth-plugin` where
+   Terraform runs. Configure Application Default Credentials. Terraform
+   prints a log command if a migration fails. Set
+   `alert_notification_channels` to enable app and runner outage alerts.
+3. **Upgrade the core.** Apply migrations 0086 through 0090 for Slack apps,
+   messages, replies, metrics and `agent_everyday_actions`. Keep
+   `RUNBOOK_ENABLE_V07_FORMATS` off until every server runs 0.7.0 and
+   you no longer need to roll back to 0.6.0. Then set
+   `RUNBOOK_ENABLE_V07_FORMATS=1` on every server: in `.env` with Docker
+   Compose, `core.enableV07Formats: true` with Helm or
+   `enable_v07_formats = true` in the GKE module. The 0.6.0 switch has the
+   same settings with `06`. Earlier versions of these files did not pass
+   either switch to the server. The builder checks
+   `capabilities.v07_formats` in `/v1/meta`. Version 0.6.0 cannot read
+   versions with Slack triggers or metrics. Once an agent reassigns a
+   step, 0.6.0 cannot load that run, even if you turn everyday actions off.
+4. **Upgrade the runner.** Apply migration 0061 and upgrade the API,
+   workers, gateway and vault before raising limits or creating PagerDuty
+   bindings. Older runners reject the PagerDuty request policy. Older
+   workers and gateways cannot start versions with custom limits against
+   the upgraded API. Before rolling back, clear those fields and restore
+   policies to at most 32 requests.
+5. **Configure Slack.** Set `RUNBOOK_WEBHOOK_SECRET_KEY` to seal each bot
+   token and signing secret. Save the credentials before verifying callback
+   URLs. For existing apps, add settings individually to keep other features.
+   Review contact redaction and add `users:read.email` for approval decisions.
+6. **Refresh MCP tool lists** after upgrading and after changing everyday
+   actions. Review grants for destructive operations, including invitations
+   and membership changes.
+
 ## 0.6.0
 
 Released 2026-12-27.

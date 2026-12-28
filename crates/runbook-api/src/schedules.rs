@@ -62,14 +62,18 @@ async fn dispatch<B: Backends>(b: &B, r: &Request) -> Result<TriggerStatusList, 
             .await
             .map_err(|_| UNAVAILABLE)?
             .ok_or(MISSING)?;
-        if !triggers.schedule.iter().any(|s| s.id == change.trigger_id) {
+        let kind = if triggers.schedule.iter().any(|s| s.id == change.trigger_id) {
+            "schedule"
+        } else if triggers.slack.iter().any(|s| s.id == change.trigger_id) {
+            "slack"
+        } else {
             return Err(MISSING);
-        }
+        };
         notify
             .change_trigger(
                 &scope,
                 rb.as_str(),
-                &format!("schedule:{}", change.trigger_id),
+                &format!("{kind}:{}", change.trigger_id),
                 TriggerChange::Pause {
                     actor,
                     paused: change.paused,
@@ -98,7 +102,13 @@ async fn dispatch<B: Backends>(b: &B, r: &Request) -> Result<TriggerStatusList, 
         .await
         .map_err(|_| UNAVAILABLE)?;
     for row in &mut items {
-        let kind = if row.schedule { "schedule" } else { "webhook" };
+        let kind = if row.schedule {
+            "schedule"
+        } else if row.slack == Some(true) {
+            "slack"
+        } else {
+            "webhook"
+        };
         for item in &mut row.history {
             item.explanation = item.code.as_deref().map(|code| {
                 crate::triggers::failure_message(

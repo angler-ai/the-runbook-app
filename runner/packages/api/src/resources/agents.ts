@@ -1,3 +1,4 @@
+import type { ConnectionLimits } from '@runbook/runner-shared/contracts/internal';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import type { components } from '@runbook/runner-shared/core-client';
@@ -9,6 +10,7 @@ import { HttpError } from '@runbook/runner-shared/http';
 type Credential = { id: string; name: string; sharing: unknown; label?: Label; delivery: Delivery[]; status?: string };
 
 export interface AgentConfig {
+  connection_limits?: ConnectionLimits;
   profiles: string[];
   environment_id?: string;
   environment_version_id?: string;

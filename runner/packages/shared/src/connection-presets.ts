@@ -1,3 +1,4 @@
+import { pagerDutyPolicy } from './request-policy-presets.ts';
 // Install-defined connection presets (design §6.8): an install lists its own
 // MCP servers in `RUNNER_CONNECTION_PRESETS`, and the Add connection form shows
 // them after the generic public presets. Pure, so the web app can share the type.
@@ -138,4 +139,20 @@ export function parseConnectionPresets(
     presets.push(entry);
   }
   return { presets };
+}
+
+/** Built-in managed HTTPS connection. The key is entered separately through the vault. */
+export function pagerDutyConnection() {
+  return {
+    name: 'pagerduty-events', type: 'api-key', label: 'write',
+    config: {
+      hosts: ['events.pagerduty.com'],
+      auth_placement: {
+        kind: 'json_body', pointer: '/routing_key', origin: 'https://events.pagerduty.com',
+        method: 'POST', path: '/v2/enqueue',
+        response_fields: { '/status': { type: 'string', max_length: 32 }, '/dedup_key': { type: 'string', max_length: 255 } },
+      },
+      request_policy: pagerDutyPolicy(),
+    },
+  };
 }

@@ -268,7 +268,24 @@ fn resolve_step(
                     "Inputs must exactly match the library contract.",
                 ));
             }
-            if explicit_outputs && *outputs != entry.contract.outputs {
+            // Tracking is local to the calling step. Validate every other
+            // output constraint against the pinned library contract.
+            let mut contract_outputs = entry.contract.outputs.clone();
+            if explicit_outputs
+                && let (
+                    crate::DataType::Object {
+                        properties: expected,
+                    },
+                    crate::DataType::Object {
+                        properties: declared,
+                    },
+                ) = (&mut contract_outputs.kind, &outputs.kind)
+            {
+                for (name, schema) in expected {
+                    schema.metric = declared.get(name).and_then(|d| d.metric.clone());
+                }
+            }
+            if explicit_outputs && *outputs != contract_outputs {
                 return Err(diagnostic(
                     "spec.function_contract_mismatch",
                     "outputs",
@@ -302,7 +319,7 @@ fn resolve_step(
                 ));
             }
             step.inputs = Some(entry.contract.inputs.clone());
-            *outputs = entry.contract.outputs.clone();
+            *outputs = contract_outputs;
             *version = Some(entry.version.clone());
             let source = options
                 .library_sources

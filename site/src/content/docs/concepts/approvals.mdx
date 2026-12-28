@@ -49,6 +49,13 @@ runbook me tasks --kind approval          # what's waiting on me
 runbook step decide "$SR" --option ship --comment "Canaries are clean"
 ```
 
+A [Slack agent](/agents/slack/) posts approval requests in the thread.
+Before the app receives a signed interaction, use the run link. For
+buttons, add `users:read.email` and reinstall the app. The person clicking
+must match an eligible account. [Organization settings](/operating/slack/#how-a-click-becomes-a-decision)
+can require a decision in the web app. Thumbs up and down rate an answer
+and never approve a step.
+
 ## Independent review
 
 Use [`exclude_completers_of`](/reference/keys/#specstepsapprovalexclude_completers_of)

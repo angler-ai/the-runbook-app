@@ -56,6 +56,7 @@ pub fn match_path(template: &str, path: &str) -> Option<BTreeMap<String, String>
 }
 #[derive(Clone)]
 pub struct Service<D, C> {
+    pub v07_formats: bool,
     pub directory: D,
     pub credentials: C,
     pub discovery: DiscoveryConfig,
@@ -63,6 +64,7 @@ pub struct Service<D, C> {
 impl<D: DirectoryOperations, C: CredentialStore> Service<D, C> {
     pub fn new(directory: D, credentials: C, discovery: DiscoveryConfig) -> Self {
         Self {
+            v07_formats: false,
             directory,
             credentials,
             discovery,
@@ -166,8 +168,18 @@ impl<D: DirectoryOperations, C: CredentialStore> Service<D, C> {
                 {
                     return Err((404, "resource.not_found"));
                 }
-                authorize_organization(&record, &s, now, OrgAction::ManageMemberships)
-                    .map_err(auth)?
+                if r.method == "POST"
+                    && matches!(
+                        route.path,
+                        "/v1/orgs/{org}/projects" | "/v1/orgs/{org}/teams"
+                    )
+                {
+                    authorize_directory_creation(&record, &s, now, self.v07_formats)
+                        .map_err(auth)?
+                } else {
+                    authorize_organization(&record, &s, now, OrgAction::ManageMemberships)
+                        .map_err(auth)?
+                }
             };
             // F47: the D17/R38 rank rule for users. An admin may change
             // members and admins, never an owner. Checked before replay.
@@ -256,6 +268,7 @@ impl<D: DirectoryOperations, C: CredentialStore> Service<D, C> {
                         .values()
                         .filter(|p| directory_project_visible(&record, &s, &p.id))
                         .map(|p| runbook_model::ProjectView {
+                            agent_sponsor: None,
                             id: p.id.clone(),
                             org_id: p.org_id.clone(),
                             slug: p.slug.clone(),
@@ -265,9 +278,25 @@ impl<D: DirectoryOperations, C: CredentialStore> Service<D, C> {
                         .collect::<Vec<_>>()
                 );
             }
+            if r.method == "POST"
+                && matches!(
+                    route.path,
+                    "/v1/orgs/{org}/projects" | "/v1/orgs/{org}/teams"
+                )
+                && let CredentialPrincipal::User {
+                    user_id,
+                    actor: ActorKind::Agent,
+                } = &record.principal
+            {
+                body["agent_sponsor"] = json!(user_id);
+            }
+            // Admin sponsors already have access. An agent never adds a membership.
             if route.path == "/v1/orgs/{org}/projects"
                 && r.method == "POST"
-                && let CredentialPrincipal::User { user_id, .. } = &record.principal
+                && let CredentialPrincipal::User {
+                    user_id,
+                    actor: ActorKind::Human,
+                } = &record.principal
             {
                 mutations.push(DirectoryMutation::GrantProjectRole {
                     project_id: id(&format!("prj_{}", r.new_id))?,
@@ -276,11 +305,31 @@ impl<D: DirectoryOperations, C: CredentialStore> Service<D, C> {
                 });
             }
             if r.method == "GET" {
-                let body = if body.is_array() {
+                let mut body = if body.is_array() {
                     page(body, r, &operation, &principal, s.revision)?
                 } else {
                     body
                 };
+                if matches!(
+                    route.path,
+                    "/v1/orgs/{org}/projects" | "/v1/orgs/{org}/teams"
+                ) && let Some(items) = body["items"].as_array_mut()
+                {
+                    let ids = items
+                        .iter()
+                        .filter_map(|item| item["id"].as_str().map(String::from))
+                        .collect::<Vec<_>>();
+                    let creators = self
+                        .directory
+                        .agent_creators(&org, &ids)
+                        .await
+                        .map_err(db)?;
+                    for item in items {
+                        if let Some(user) = item["id"].as_str().and_then(|id| creators.get(id)) {
+                            item["agent_sponsor"] = json!(user);
+                        }
+                    }
+                }
                 return Ok(StoredResponse {
                     status: route.status,
                     body,
@@ -352,6 +401,7 @@ impl<D: DirectoryOperations, C: CredentialStore> Service<D, C> {
                 s.projects
                     .values()
                     .map(|p| runbook_model::ProjectView {
+                        agent_sponsor: None,
                         id: p.id.clone(),
                         org_id: p.org_id.clone(),
                         slug: p.slug.clone(),

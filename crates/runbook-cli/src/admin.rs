@@ -22,6 +22,8 @@ use std::io::Read as _;
 
 #[derive(Subcommand, Debug)]
 pub enum UserCommands {
+    #[command(flatten)]
+    Control(crate::control::User),
     #[command(about = "Create a user in the organization")]
     Create(UserCreateArgs),
     #[command(about = "Deactivate a user")]
@@ -35,6 +37,7 @@ pub enum UserCommands {
 impl UserCommands {
     pub fn json(&self) -> bool {
         match self {
+            Self::Control(c) => c.0.json,
             Self::Create(a) => a.common.json,
             Self::Deactivate(a) | Self::Reactivate(a) => a.common.json,
             Self::List(a) => a.json,
@@ -44,6 +47,8 @@ impl UserCommands {
 
 #[derive(Subcommand, Debug)]
 pub enum OrgCommands {
+    #[command(flatten)]
+    Control(crate::control::Org),
     #[command(about = "List the organizations this credential can see")]
     List(JsonArgs),
     #[command(about = "Show the organization's sign-in security policy (owners only)")]
@@ -53,6 +58,7 @@ pub enum OrgCommands {
 impl OrgCommands {
     pub fn json(&self) -> bool {
         match self {
+            Self::Control(c) => c.0.json,
             Self::List(a) => a.json,
             Self::Security(a) => a.json,
         }
@@ -81,6 +87,8 @@ impl InvitationCommands {
 
 #[derive(Subcommand, Debug)]
 pub enum ProjectCommands {
+    #[command(flatten)]
+    Control(crate::control::Project),
     #[command(about = "Create a project")]
     Create(SlugTitleArgs),
     #[command(
@@ -105,6 +113,7 @@ pub enum ProjectCommands {
 impl ProjectCommands {
     pub fn json(&self) -> bool {
         match self {
+            Self::Control(c) => c.0.json,
             Self::Create(a) => a.common.json,
             Self::List(a) => a.json,
             Self::Update(a) => a.json,
@@ -556,6 +565,7 @@ pub struct MemberRemoveArgs {
 pub fn handle_user(env: &Env, command: UserCommands) -> i32 {
     let run = || -> Exit<i32> {
         match command {
+            UserCommands::Control(c) => c.0.run(env),
             UserCommands::Create(a) => {
                 let client = client(env)?;
                 let org = resolve_org(&client, a.common.org.as_deref())?;
@@ -628,9 +638,24 @@ pub fn handle_user(env: &Env, command: UserCommands) -> i32 {
     run().unwrap_or_else(|code| code)
 }
 
+fn creation_error(mut error: crate::api::ApiError, json: bool) -> i32 {
+    if let crate::api::ApiError::Problem {
+        status: 403,
+        code,
+        message,
+        ..
+    } = &mut error
+        && code == "auth.forbidden"
+    {
+        *message="Creation requires an organization-wide credential with project:admin and an owner or admin role. For agents, every server needs RUNBOOK_ENABLE_V07_FORMATS=1 and an organization owner must enable agent_everyday_actions in the browser.".into();
+    }
+    crate::cliutil::api_failed_json(error, json)
+}
+
 pub fn handle_project(env: &Env, command: ProjectCommands) -> i32 {
     let run = || -> Exit<i32> {
         match command {
+            ProjectCommands::Control(c) => c.0.run(env),
             ProjectCommands::Create(a) => {
                 let client = client(env)?;
                 let org = resolve_org(&client, a.common.org.as_deref())?;
@@ -641,7 +666,7 @@ pub fn handle_project(env: &Env, command: ProjectCommands) -> i32 {
                         &key,
                         &json!({"slug": a.slug, "title": a.title}),
                     )
-                    .map_err(api_failed)?;
+                    .map_err(|e| creation_error(e, a.common.json))?;
                 emit(a.common.json, &project, || {
                     format!(
                         "created project {} {}",
@@ -792,7 +817,7 @@ pub fn handle_team(env: &Env, command: TeamCommands) -> i32 {
                         &key,
                         &json!({"slug": a.slug, "title": a.title}),
                     )
-                    .map_err(api_failed)?;
+                    .map_err(|e| creation_error(e, a.common.json))?;
                 emit(a.common.json, &team, || {
                     format!("created team {} {}", text(&team, "id"), text(&team, "slug"))
                 })
@@ -867,9 +892,10 @@ pub fn handle_team(env: &Env, command: TeamCommands) -> i32 {
 
 pub fn handle_org(env: &Env, command: OrgCommands) -> i32 {
     let run = || -> Exit<i32> {
-        let client = client(env)?;
         match command {
+            OrgCommands::Control(c) => c.0.run(env),
             OrgCommands::List(a) => {
+                let client = client(env)?;
                 let items = list_all(&client, "/v1/orgs")?;
                 if a.json {
                     print_json(&json!({ "items": items }));
@@ -881,6 +907,7 @@ pub fn handle_org(env: &Env, command: OrgCommands) -> i32 {
                 Ok(OK)
             }
             OrgCommands::Security(a) => {
+                let client = client(env)?;
                 let org = resolve_org(&client, a.org.as_deref())?;
                 let policy = client
                     .get_json(&format!("/v1/orgs/{org}/security"))

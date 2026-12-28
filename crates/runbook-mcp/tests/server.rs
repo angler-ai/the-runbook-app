@@ -29,6 +29,9 @@ impl Fake {
 }
 
 impl Backend for Fake {
+    fn caller(&mut self) -> runbook_mcp::backend::Caller {
+        runbook_mcp::backend::Caller::Human
+    }
     fn call(&mut self, call: HttpCall) -> Result<HttpReply, BackendError> {
         self.calls.push(call);
         if self.script.is_empty() {

@@ -103,7 +103,10 @@ export function optionalPaths(shape, parent = '', out = new Set()) {
 
 // A field declaration takes every input declaration key: those entries are
 // documented once, under spec.inputs.<name>.
-export const INHERITED = [['spec.fields.<name>.', 'spec.inputs.<name>.']];
+export const INHERITED = [
+  ['spec.fields.<name>.', 'spec.inputs.<name>.'],
+  ['spec.steps[].outputs.<name>.', 'spec.inputs.<name>.'],
+];
 
 export function inheritedFrom(path) {
   for (const [from, to] of INHERITED) {

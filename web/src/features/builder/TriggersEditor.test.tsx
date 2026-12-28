@@ -200,3 +200,19 @@ describe('the builder: triggers', () => {
     await waitFor(() => expect(triggers()?.schedule?.[0]?.id).toBe('daily_2'));
   });
 });
+
+it('edits Slack triggers independently of schedules', async () => {
+  const { user } = await open();
+  await user.click(screen.getByRole('button', { name: 'Add a Slack trigger' }));
+  const card = within(await screen.findByTestId('slack-trigger-0'));
+  fireEvent.change(card.getByLabelText('App slug'), { target: { value: 'help' } });
+  fireEvent.change(card.getByLabelText('Channel IDs'), { target: { value: 'C1, C2' } });
+  await user.click(card.getByLabelText('Allow follow-ups'));
+  await user.click(screen.getByRole('button', { name: 'Add a schedule' }));
+  await user.click(screen.getByRole('button', { name: 'Remove schedule daily' }));
+  expect(triggers()).toMatchObject({
+    slack: [
+      { app: 'help', channels: ['C1', 'C2'], on: ['direct_message', 'mention'], follow_ups: true },
+    ],
+  });
+});

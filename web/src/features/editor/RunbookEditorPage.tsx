@@ -209,7 +209,9 @@ function NewRunbookEditor({
 export function newRunbookSource(start: NewRunbookSearch, me?: string): string {
   const name = start.name?.trim() || 'New runbook';
   const id = start.id && RUNBOOK_ID.test(start.id) ? start.id : slugify(name) || 'new-runbook';
-  return templateSource(templateById(start.template as TemplateId | undefined), {
+  const template = start.template === 'slack-agent' && !start.slack ? 'blank' : start.template;
+  return templateSource(templateById(template as TemplateId | undefined), {
+    slack: start.slack,
     id,
     title: name,
     ...(me ? { me } : {}),

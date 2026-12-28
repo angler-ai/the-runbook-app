@@ -272,6 +272,14 @@ pub(crate) async fn apply(
         }
         match mutation {
             DirectoryMutation::CreateOrganization { .. } => unreachable!(),
+            DirectoryMutation::SetAgentActions { enabled, actor } => {
+                c.execute("INSERT INTO runbook.agent_actions(org_id,agent_everyday_actions) VALUES($1,$2)
+                    ON CONFLICT(org_id) DO UPDATE SET agent_everyday_actions=excluded.agent_everyday_actions",
+                    &[&org,&enabled]).await.map_err(db)?;
+                c.execute("INSERT INTO runbook.org_audit(org_id,actor_id,actor_kind,credential_kind,action,old_value,new_value)
+                    VALUES($1,$2,'person','session','agent_everyday_actions.changed',(NOT $3::boolean)::text,$3::boolean::text)",
+                    &[&org,&actor.as_str(),&enabled]).await.map_err(db)?;
+            }
             DirectoryMutation::SetOrgSecurity {
                 policy,
                 actor,
@@ -599,7 +607,9 @@ pub(crate) async fn snapshot_in(
     let org = org_id.as_str();
     let organization = c
         .query_opt(
-            "SELECT title, security, slack_decisions FROM runbook.organization WHERE org_id = $1",
+            "SELECT title, security, slack_decisions, coalesce(agent_everyday_actions, false)
+             FROM runbook.organization LEFT JOIN runbook.agent_actions USING (org_id)
+             WHERE org_id = $1",
             &[&org],
         )
         .await
@@ -705,6 +715,7 @@ pub(crate) async fn snapshot_in(
         org_id: org_id.clone(),
         revision,
         security,
+        agent_everyday_actions: organization.get(3),
         organization: OrganizationRecord {
             id: org_id.clone(),
             title,

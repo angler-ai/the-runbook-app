@@ -313,7 +313,7 @@ export function SegmentedField({
       }
     >
       <legend className={cn(labelClass, 'mb-1')}>{label}</legend>
-      <div className="flex rounded-md border border-border-input p-0.5">
+      <div className="flex rounded-md border border-edge bg-surface p-0.5 shadow-card">
         {options.map((option) => (
           <label
             key={option.value}

@@ -171,6 +171,8 @@ describe('the builder: forms by kind', () => {
     await user.click(within(form).getByRole('checkbox', { name: 'Strict' }));
     await user.click(within(form).getByRole('checkbox', { name: 'Required evidence: link' }));
     await user.click(within(form).getByRole('button', { name: 'Add an output' }));
+    await user.selectOptions(within(form).getByLabelText('Outputs: type of output'), 'number');
+    await user.click(within(form).getByLabelText('Track as metric'));
     await user.type(within(form).getByLabelText('Timeout'), '15m');
 
     const health = yamlData().spec.steps[0];
@@ -182,7 +184,7 @@ describe('the builder: forms by kind', () => {
       assignment: 'strict',
       check: true,
       instructions: 'Call it.',
-      outputs: { output: { type: 'string' } },
+      outputs: { output: { type: 'number', metric: true } },
       evidence: { required: ['link'] },
       timeout: '15m',
       'x-note': 'keep me',
@@ -593,6 +595,15 @@ describe('the builder: review round 1', () => {
     await addTask(user);
     await waitFor(() => expect(yamlData().spec.steps).toEqual([{ id: 'task' }]));
     expect(screen.queryByTestId('builder-error')).not.toBeInTheDocument();
+  });
+
+  it('edits Slack triggers through the compact settings dialog', async () => {
+    const { user } = await openWith('metadata: {id: mobile}\nspec:\n  steps: []\n');
+    await user.click(screen.getByRole('button', { name: 'Runbook settings' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Runbook settings' }));
+    await user.click(dialog.getByRole('button', { name: 'Add a Slack trigger' }));
+    await user.click(dialog.getByRole('button', { name: 'Close' }));
+    expect(yamlData().spec).toHaveProperty('triggers.slack');
   });
 
   it('sets the title under an empty metadata', async () => {

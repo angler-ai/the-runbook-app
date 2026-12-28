@@ -62,6 +62,7 @@ pub fn start(n: u8, key: Option<&str>, pool: Option<&str>) -> StartCommit {
         },
     });
     StartCommit {
+        has_metrics: false,
         recovery: None,
         admission: pool.map(|key| AdmitRequest {
             execution_id: catalog::id(n),

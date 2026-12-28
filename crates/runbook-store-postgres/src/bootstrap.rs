@@ -95,7 +95,7 @@ impl PostgresStore {
     ) -> Result<(), Error> {
         for attempt in 0.. {
             self.client().batch_execute("BEGIN").await?;
-            if let Err(error) = migrate::apply(self.client(), false).await {
+            if let Err(error) = migrate::apply(self.client(), false, self.observer.as_ref()).await {
                 self.client().batch_execute("ROLLBACK").await?;
                 migrate::retry(attempt, error).await?;
             } else {

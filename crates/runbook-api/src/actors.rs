@@ -21,6 +21,7 @@ pub struct ActorTarget {
 }
 // Verified credential facts, never a principal copied from a request body.
 pub struct ActorInvocation {
+    pub v07_formats: bool,
     pub target: ActorTarget,
     pub principal: Principal,
     pub credential: CredentialRecord,
@@ -54,6 +55,7 @@ pub trait ActorBackend {
 }
 #[derive(Clone)]
 pub struct ActorService<D, C, B> {
+    pub v07_formats: bool,
     pub directory: D,
     pub credentials: C,
     pub backend: B,
@@ -180,7 +182,8 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ActorBackend> ActorService<D
                 _ => err(401, "auth.invalid_credential"),
             })?;
         if op == "reassign"
-            && (!matches!(principal, Principal::Human { .. })
+            && (runbook_core::credentials::everyday_actor(&record, &snapshot, self.v07_formats)
+                .is_none()
                 || !record.scopes.contains(&Scope::ExecutionsRead))
         {
             return Err(err(403, "auth.forbidden"));
@@ -277,6 +280,7 @@ impl<D: DirectoryOperations, C: CredentialStore, B: ActorBackend> ActorService<D
         }
         self.backend
             .execute(ActorInvocation {
+                v07_formats: self.v07_formats,
                 target,
                 principal,
                 credential: record,

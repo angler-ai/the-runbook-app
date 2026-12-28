@@ -240,7 +240,7 @@ resource "kubernetes_manifest" "runner_secrets" {
 resource "kubernetes_manifest" "runner" {
   for_each = var.runner_database_bootstrap_ready ? local.runner_processes : toset([])
   depends_on = [
-    kubernetes_manifest.runner_database_migration,
+    terraform_data.runner_migration,
     kubernetes_manifest.sandbox_policy_binding,
     kubernetes_role_binding_v1.sandbox_ctl,
     kubernetes_resource_quota_v1.sandboxes,

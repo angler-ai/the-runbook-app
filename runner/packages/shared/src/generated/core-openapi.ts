@@ -925,6 +925,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/agent-actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read whether everyday actions are enabled for sponsored agents on this server. */
+        get: operations["get_v1_orgs_org_agent_actions"];
+        /** @description Allow or deny sponsored agents everyday actions. Only owners with fresh MFA in the browser can change this. */
+        put: operations["put_v1_orgs_org_agent_actions"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/analytics/breakdown": {
         parameters: {
             query?: never;
@@ -1323,6 +1341,118 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/slack-apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Organization Slack apps
+         * @description Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.
+         */
+        get: operations["get_v1_orgs__org__slack-apps"];
+        put?: never;
+        /**
+         * Organization Slack apps
+         * @description Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.
+         */
+        post: operations["post_v1_orgs__org__slack-apps"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/slack-apps/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Organization Slack apps
+         * @description Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.
+         */
+        post: operations["post_v1_orgs__org__slack-apps_manifest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/slack-apps/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Organization Slack apps
+         * @description Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.
+         */
+        get: operations["get_v1_orgs__org__slack-apps__id_"];
+        /**
+         * Organization Slack apps
+         * @description Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.
+         */
+        put: operations["put_v1_orgs__org__slack-apps__id_"];
+        post?: never;
+        /**
+         * Organization Slack apps
+         * @description Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.
+         */
+        delete: operations["delete_v1_orgs__org__slack-apps__id_"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/slack-apps/{id}/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Organization Slack apps
+         * @description Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.
+         */
+        get: operations["get_v1_orgs__org__slack-apps__id__manifest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/slack-apps/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Organization Slack apps
+         * @description Organization administrators only. Credentials are write-only. Preview a manifest before setup, then supply its ID when creating the app. PUT preserves omitted credentials.
+         */
+        post: operations["post_v1_orgs__org__slack-apps__id__test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/teams": {
         parameters: {
             query?: never;
@@ -1485,6 +1615,46 @@ export interface paths {
          * @description Organization administrator browser session. Only owners may manage owners. Role changes require the current role and sensitive-route verification.
          */
         put: operations["put_v1_orgs__org__users__user__role"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project}/runbooks/{runbook}/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read run metrics
+         * @description Same authorization as listing runs. Dates are inclusive in the supplied time zone. Repeat status and version to match any selected value. Values are restricted to both the selected bucket and date range, newest first, 100 per page.
+         */
+        get: operations["get_v1_projects__project__runbooks__runbook__metrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project}/runbooks/{runbook}/metrics/values": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List metric values
+         * @description Same authorization as listing runs. Dates are inclusive in the supplied time zone. Repeat status and version to match any selected value. Values are restricted to both the selected bucket and date range, newest first, 100 per page.
+         */
+        get: operations["get_v1_projects__project__runbooks__runbook__metrics_values"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -3378,6 +3548,46 @@ export interface paths {
         patch: operations["patch_v1_runners__ri__proxy___path_"];
         trace?: never;
     };
+    "/v1/slack/apps/{id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Signed Slack app callback
+         * @description Draft contract only. This operation has no server implementation in Gate A.
+         */
+        post: operations["post_v1_slack_apps__id__events"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/slack/apps/{id}/interactions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Signed Slack app callback
+         * @description Draft contract only. This operation has no server implementation in Gate A.
+         */
+        post: operations["post_v1_slack_apps__id__interactions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/slack/interactions": {
         parameters: {
             query?: never;
@@ -4179,6 +4389,7 @@ export interface components {
             deleted: boolean;
             id: string;
             runbook_title: string;
+            slack_feedback?: components["schemas"]["SlackFeedback"] | null;
             /** Format: int64 */
             started_at_ms?: number | null;
             status: components["schemas"]["ExecutionStatus"];
@@ -5112,6 +5323,7 @@ export interface components {
             header: components["schemas"]["ExecutionView"];
             /** @description In execution step-path order, including iteration/attempt paths; not a map. */
             sections: components["schemas"]["StepSection"][];
+            slack_feedback?: components["schemas"]["SlackFeedback"] | null;
             /** @description Google Cloud project used to link this run's traces. */
             trace_project?: string | null;
         };
@@ -5876,6 +6088,8 @@ export interface components {
             name: string;
         };
         MeView: {
+            /** @description Effective for sponsored agents. Missing means disabled. */
+            agent_everyday_actions?: boolean;
             credential: components["schemas"]["MeCredential"];
             org: components["schemas"]["MeOrg"];
             /** @default [] */
@@ -6083,6 +6297,59 @@ export interface components {
              */
             version: string;
         };
+        Metric: {
+            /** Format: int64 */
+            count: number;
+            key: string;
+            latest: components["schemas"]["MetricLatest"] | null;
+            options: string[] | null;
+            output: string;
+            points: components["schemas"]["MetricPoint"][];
+            step_id: string;
+            title: string;
+            type: components["schemas"]["MetricType"];
+            unit: string | null;
+        };
+        /** @enum {string} */
+        MetricBucket: "day" | "month";
+        MetricEntry: {
+            /** Format: int64 */
+            at_ms: number;
+            execution_id: string;
+            step_run_id: string;
+            value: components["schemas"]["MetricValue"];
+            /** Format: uint32 */
+            version: number;
+        };
+        MetricLatest: {
+            /** Format: int64 */
+            at_ms: number;
+            execution_id: string;
+            value: components["schemas"]["MetricValue"];
+        };
+        MetricPoint: {
+            /** Format: double */
+            avg?: number | null;
+            /** Format: int64 */
+            count: number;
+            date: string;
+            /** Format: double */
+            max?: number | null;
+            /** Format: double */
+            min?: number | null;
+            options?: {
+                [key: string]: number;
+            } | null;
+            /** Format: int64 */
+            true_count?: number | null;
+        };
+        /** @enum {string} */
+        MetricType: "integer" | "number" | "duration" | "boolean" | "enum";
+        MetricValue: number | boolean | string;
+        MetricValues: {
+            next: string | null;
+            values: components["schemas"]["MetricEntry"][];
+        };
         MintTokenRequest: {
             session_id: string;
         };
@@ -6213,6 +6480,8 @@ export interface components {
             };
         };
         ProjectView: {
+            /** @description Sponsor of the creating agent when recorded in the organization audit log. */
+            agent_sponsor?: components["schemas"]["UserId"] | null;
             /** @description Archived (2026-11-18): hidden in the app and read-only. */
             archived?: boolean;
             id: components["schemas"]["ProjectId"];
@@ -6364,6 +6633,8 @@ export interface components {
             to: string;
         };
         Reassignment: {
+            /** @description When true the user ID identifies the sponsoring person, not the author. */
+            agent?: boolean;
             /** Format: int64 */
             at_ms: number;
             /** Format: uint32 */
@@ -6463,6 +6734,8 @@ export interface components {
             name: string;
         };
         RunComment: {
+            /** @description When true the user ID identifies the sponsoring person, not the author. */
+            agent?: boolean;
             author: components["schemas"]["UserId"];
             content: components["schemas"]["CommentInput"];
             /** Format: int64 */
@@ -6473,6 +6746,10 @@ export interface components {
             id: string;
             /** Format: uint64 */
             revision: number;
+        };
+        RunMetrics: {
+            bucket: components["schemas"]["MetricBucket"];
+            metrics: components["schemas"]["Metric"][];
         };
         RunSearchEntry: {
             /** Format: int64 */
@@ -6962,6 +7239,59 @@ export interface components {
             name: string;
             reference?: string | null;
             usages: components["schemas"]["SkillUsageView"][];
+        };
+        /** @enum {string} */
+        SlackAppError: "token_revoked" | "channel_not_found" | "not_in_channel" | "missing_scope" | "delivery_failed" | "invalid_auth";
+        SlackAppList: {
+            items: components["schemas"]["SlackAppRecord"][];
+        };
+        SlackAppRecord: {
+            api_app_id: string;
+            bot_user_id: string;
+            disabled: boolean;
+            follow_ups: boolean;
+            id: string;
+            last_error?: components["schemas"]["SlackAppError"] | null;
+            /** Format: int64 */
+            last_event_at_ms?: number | null;
+            name: string;
+            org_id: components["schemas"]["OrganizationId"];
+            projects?: components["schemas"]["ProjectId"][] | null;
+            redact_contacts: boolean;
+            slug: string;
+            team_id: string;
+        };
+        SlackAppRequest: {
+            api_app_id: string;
+            bot_token?: string | null;
+            /** @default false */
+            disabled: boolean;
+            /** @default false */
+            follow_ups: boolean;
+            id?: string | null;
+            name: string;
+            projects?: components["schemas"]["ProjectId"][] | null;
+            redact_contacts?: boolean | null;
+            signing_secret?: string | null;
+            slug: string;
+        };
+        SlackConnectionTest: {
+            events_received: boolean;
+            missing_scopes: string[];
+        };
+        SlackFeedback: {
+            /** Format: int64 */
+            down: number;
+            /** Format: int64 */
+            up: number;
+        };
+        SlackManifestPreview: {
+            id: string;
+            manifest: unknown;
+        };
+        SlackManifestRequest: {
+            follow_ups: boolean;
+            name: string;
         };
         StartRequest: {
             /** @default {} */
@@ -7527,6 +7857,8 @@ export interface components {
             user_id: components["schemas"]["UserId"];
         };
         TeamView: {
+            /** @description Sponsor of the creating agent when recorded in the organization audit log. */
+            agent_sponsor?: components["schemas"]["UserId"] | null;
             id: components["schemas"]["TeamId"];
             org_id: components["schemas"]["OrganizationId"];
             slug: string;
@@ -7686,6 +8018,7 @@ export interface components {
             runbook_id: string;
             runbook_title: string;
             schedule: boolean;
+            slack?: boolean | null;
             slug: string;
             timezone?: string | null;
             trigger_id: string;
@@ -13186,6 +13519,162 @@ export interface operations {
             };
         };
     };
+    get_v1_orgs_org_agent_actions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read whether everyday actions are enabled for sponsored agents on this server. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @default false */
+                        agent_everyday_actions: boolean;
+                    };
+                };
+            };
+            /** @description A valid credential is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The operation is forbidden or MFA is required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Organization not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The directory or sign-in service is unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_v1_orgs_org_agent_actions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @default false */
+                    agent_everyday_actions: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Allow or deny sponsored agents everyday actions. Only owners with fresh MFA in the browser can change this. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @default false */
+                        agent_everyday_actions: boolean;
+                    };
+                };
+            };
+            /** @description Invalid security policy. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A valid credential is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The operation is forbidden or MFA is required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Organization not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Organization changed concurrently. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Enable RUNBOOK_ENABLE_V07_FORMATS=1 on every server before allowing everyday actions for agents. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The directory or sign-in service is unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_v1_orgs_org_analytics_breakdown: {
         parameters: {
             query: {
@@ -15585,6 +16074,399 @@ export interface operations {
             };
         };
     };
+    "get_v1_orgs__org__slack-apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Slack app operation succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SlackAppList"];
+                };
+            };
+            /** @description Slack app already exists or is in use. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid request, including incompatible rerun inputs. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "post_v1_orgs__org__slack-apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SlackAppRequest"];
+            };
+        };
+        responses: {
+            /** @description Slack app operation succeeded. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SlackAppRecord"];
+                };
+            };
+            /** @description Slack app already exists or is in use. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid request, including incompatible rerun inputs. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "post_v1_orgs__org__slack-apps_manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SlackManifestRequest"];
+            };
+        };
+        responses: {
+            /** @description Slack app operation succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SlackManifestPreview"];
+                };
+            };
+            /** @description Slack app already exists or is in use. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid request, including incompatible rerun inputs. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "get_v1_orgs__org__slack-apps__id_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Slack app operation succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SlackAppRecord"];
+                };
+            };
+            /** @description Slack app already exists or is in use. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid request, including incompatible rerun inputs. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "put_v1_orgs__org__slack-apps__id_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SlackAppRequest"];
+            };
+        };
+        responses: {
+            /** @description Slack app operation succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SlackAppRecord"];
+                };
+            };
+            /** @description Slack app already exists or is in use. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid request, including incompatible rerun inputs. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "delete_v1_orgs__org__slack-apps__id_": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Slack app operation succeeded. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Slack app already exists or is in use. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid request, including incompatible rerun inputs. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "get_v1_orgs__org__slack-apps__id__manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Slack app operation succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Slack app already exists or is in use. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid request, including incompatible rerun inputs. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "post_v1_orgs__org__slack-apps__id__test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Slack app operation succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SlackConnectionTest"];
+                };
+            };
+            /** @description Slack app already exists or is in use. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid request, including incompatible rerun inputs. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     get_v1_orgs__org__teams: {
         parameters: {
             query?: {
@@ -17111,6 +17993,245 @@ export interface operations {
                 content: {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
+            };
+        };
+    };
+    get_v1_projects__project__runbooks__runbook__metrics: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+                tz?: string;
+                bucket: "day" | "month";
+                version?: number[];
+                status?: ("succeeded" | "failed" | "cancelled")[];
+            };
+            header?: never;
+            path: {
+                project: string;
+                runbook: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Typed execution response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunMetrics"];
+                };
+            };
+            /** @description Invalid cursor/query or unindexed field. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown or foreign execution/runbook/version. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_v1_projects__project__runbooks__runbook__metrics_values: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+                tz?: string;
+                bucket: "day" | "month";
+                version?: number[];
+                status?: ("succeeded" | "failed" | "cancelled")[];
+                date: string;
+                key: string;
+                before?: string;
+            };
+            header?: never;
+            path: {
+                project: string;
+                runbook: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Typed execution response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetricValues"];
+                };
+            };
+            /** @description Invalid cursor/query or unindexed field. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown or foreign execution/runbook/version. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Stable problem details and X-Request-ID. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -29694,6 +30815,64 @@ export interface operations {
                 content: {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
+            };
+        };
+    };
+    post_v1_slack_apps__id__events: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Invalid request, including incompatible rerun inputs. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    post_v1_slack_apps__id__interactions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Invalid request, including incompatible rerun inputs. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Response details will be finalized with the durable API implementation. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

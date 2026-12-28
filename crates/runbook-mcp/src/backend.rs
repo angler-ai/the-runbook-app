@@ -168,7 +168,47 @@ impl std::fmt::Display for BackendError {
     }
 }
 
+/// A successful identity read can prove management is available even
+/// when no person is identified. Only explicit human identity grants it
+/// for person-only tools. Missing identity never authorizes management.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caller {
+    Unknown,
+    Agent,
+    AgentEveryday,
+    Human,
+}
+impl Caller {
+    pub fn from_identity(result: Result<HttpReply, BackendError>) -> Self {
+        let Ok(reply) = result else {
+            return Self::Unknown;
+        };
+        let credential = &reply.body["credential"];
+        match (
+            credential["kind"].as_str(),
+            credential["actor_kind"].as_str(),
+        ) {
+            (Some("personal" | "session"), Some("human")) => Self::Human,
+            (Some("personal" | "session"), Some("agent"))
+                if reply.body["agent_everyday_actions"] == true =>
+            {
+                Self::AgentEveryday
+            }
+            (Some("personal" | "session" | "service" | "git_sync"), _) => Self::Agent,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 pub trait Backend {
+    /// Refresh mutable organization permissions on discovery and affected calls.
+    fn live_caller(&mut self) -> Caller {
+        self.caller()
+    }
+
+    fn caller(&mut self) -> Caller {
+        Caller::from_identity(self.call(HttpCall::get("/v1/me")))
+    }
     fn call(&mut self, call: HttpCall) -> Result<HttpReply, BackendError>;
     /// A fresh random token (idempotency keys, data-block nonces).
     fn random_token(&mut self) -> Result<String, BackendError>;
@@ -201,6 +241,18 @@ pub trait Backend {
 /// `fetch` handler). No `Send` bound. A synchronous [`Backend`] serves
 /// through [`Blocking`].
 pub trait AsyncBackend {
+    fn live_caller(&mut self) -> impl Future<Output = Caller> {
+        self.caller()
+    }
+
+    /// The in-process API router takes a single decoded value per key.
+    /// HTTP clients send repeated query parameters on the wire.
+    fn uses_query_map(&self) -> bool {
+        true
+    }
+    fn caller(&mut self) -> impl Future<Output = Caller> {
+        async { Caller::from_identity(self.call(HttpCall::get("/v1/me")).await) }
+    }
     fn call(&mut self, call: HttpCall) -> impl Future<Output = Result<HttpReply, BackendError>>;
     /// A fresh random token (idempotency keys, data-block nonces).
     fn random_token(&mut self) -> Result<String, BackendError>;
@@ -227,6 +279,16 @@ pub trait AsyncBackend {
 pub struct Blocking<'a, B: ?Sized>(pub &'a mut B);
 
 impl<B: Backend + ?Sized> AsyncBackend for Blocking<'_, B> {
+    fn live_caller(&mut self) -> impl Future<Output = Caller> {
+        std::future::ready(self.0.live_caller())
+    }
+
+    fn uses_query_map(&self) -> bool {
+        false
+    }
+    fn caller(&mut self) -> impl Future<Output = Caller> {
+        std::future::ready(self.0.caller())
+    }
     fn call(&mut self, call: HttpCall) -> impl Future<Output = Result<HttpReply, BackendError>> {
         std::future::ready(self.0.call(call))
     }

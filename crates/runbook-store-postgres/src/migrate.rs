@@ -88,16 +88,25 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0083_continuations.sql"),
     include_str!("../migrations/0084_discussion.sql"),
     include_str!("../migrations/0085_draft_test.sql"),
+    include_str!("../migrations/0086_slack_apps.sql"),
+    include_str!("../migrations/0087_slack_messages.sql"),
+    include_str!("../migrations/0088_slack_replies.sql"),
+    include_str!("../migrations/0089_run_metrics.sql"),
+    include_str!("../migrations/0090_agent_everyday_actions.sql"),
 ];
 /// UPD1: the schema this code migrates to (its last migration's number).
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 // Database-wide migration lock, held by PostgreSQL until transaction end.
 const MIGRATION_LOCK: i64 = 0x72756e626f6f6b;
 
-pub(crate) async fn run(client: &mut Client, allow_newer: bool) -> Result<u32, Error> {
+pub(crate) async fn run(
+    client: &mut Client,
+    allow_newer: bool,
+    observer: Option<&crate::DatabaseConfig>,
+) -> Result<u32, Error> {
     for attempt in 0.. {
         let transaction = client.transaction().await?;
-        match apply(&transaction, allow_newer).await {
+        match apply(&transaction, allow_newer, observer).await {
             Ok(version) => {
                 transaction.commit().await?;
                 return Ok(version);
@@ -134,7 +143,67 @@ fn migration_error(error: tokio_postgres::Error) -> Error {
 pub(crate) async fn apply(
     transaction: &impl GenericClient,
     allow_newer: bool,
+    observer: Option<&crate::DatabaseConfig>,
 ) -> Result<u32, Error> {
+    let Some(config) = observer else {
+        return migrate(transaction, allow_newer).await;
+    };
+    let pid: i32 = transaction
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await?
+        .get(0);
+    let mut blockers = Vec::new();
+    // The wait disappears before rollback. Poll independently, dropping the
+    // observer immediately on completion even when its connection is slow.
+    let result = tokio::select! {
+        result=migrate(transaction,allow_newer)=>result,
+        ()=sample(config,pid,&mut blockers)=>unreachable!(),
+    };
+    if matches!(&result, Err(Error("postgres.migration_lock_timeout"))) {
+        for entry in blockers {
+            eprintln!("{entry}");
+        }
+    }
+    result
+}
+
+async fn sample(config: &crate::DatabaseConfig, pid: i32, blockers: &mut Vec<serde_json::Value>) {
+    let delay = std::time::Duration::from_millis(250);
+    tokio::time::sleep(delay).await;
+    let Ok(observer) = crate::PostgresStore::connect(config).await else {
+        return std::future::pending().await;
+    };
+    loop {
+        if let Ok(rows) = observer
+            .client()
+            .query(
+                "SELECT w.relation::regclass::text,b.application_name,
+                    (1000*extract(epoch FROM clock_timestamp()-b.xact_start))::bigint
+             FROM pg_locks w
+             CROSS JOIN LATERAL unnest(pg_blocking_pids(w.pid)) p(pid)
+             JOIN pg_stat_activity b ON b.pid=p.pid
+             WHERE w.pid=$1 AND NOT w.granted AND w.locktype='relation'
+               AND w.database=(SELECT oid FROM pg_database WHERE datname=current_database())",
+                &[&pid],
+            )
+            .await
+        {
+            *blockers = rows
+                .iter()
+                .map(|row| {
+                    serde_json::json!({
+                        "relation":row.get::<_,String>(0),
+                        "application_name":row.get::<_,Option<String>>(1),
+                        "transaction_age_ms":row.get::<_,Option<i64>>(2)
+                    })
+                })
+                .collect();
+        }
+        tokio::time::sleep(delay).await;
+    }
+}
+
+async fn migrate(transaction: &impl GenericClient, allow_newer: bool) -> Result<u32, Error> {
     transaction
         .query_one("SELECT pg_advisory_xact_lock($1)", &[&MIGRATION_LOCK])
         .await?;

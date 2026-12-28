@@ -11,6 +11,8 @@ const proxy = { '/v1': apiProxy, '/.well-known': apiProxy, '/api/auth': apiProxy
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // The YAML worker loads this CommonJS dependency outside Vite's page entry scan.
+  optimizeDeps: { include: ['path-browserify'] },
   resolve: {
     alias: [
       // monaco-yaml's worker (through monaco-worker-manager) imports the editor

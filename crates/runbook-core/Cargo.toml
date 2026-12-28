@@ -10,6 +10,7 @@ license = "AGPL-3.0-only"
 docs = []
 
 [dependencies]
+regex = { version = "1", default-features = false, features = ["std", "unicode"] }
 runbook-engine = { path = "../runbook-engine" }
 runbook-model = { path = "../runbook-model" }
 runbook-spec = { path = "../runbook-spec" }

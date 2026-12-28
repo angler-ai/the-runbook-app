@@ -1,6 +1,6 @@
 ---
 title: Request policy presets
-description: Maintained request policies for BigQuery queries, Slack messages and GitHub issue comments, ready to review and bind.
+description: Maintained request policies for BigQuery queries, Slack messages, GitHub issue comments and PagerDuty events, ready to review and bind.
 sidebar:
   order: 14
 ---
@@ -14,9 +14,9 @@ policy. The binding stores the expanded policy, so its fingerprint covers
 every rule. A later release that changes a preset never widens a connection
 you already bound.
 
-Every preset is request policy v2. Write presets declare a receipt rule, so
-a [keyed write](/language/functions/#keyed-writes-with-keyed_write) records
-its receipt without code.
+Every preset uses request policy v2. PagerDuty functions check the echoed
+incident key before recording a receipt. Other write presets declare a
+[receipt rule](/language/functions/#keyed-writes-with-keyed_write).
 
 ## Generate a preset
 
@@ -32,6 +32,7 @@ its heading.
 
 | Preset | Call | Effect | Receipt |
 | --- | --- | --- | --- |
+| `pagerduty` | Events v2 trigger or resolve | `write` | The confirmed incident key |
 | `bigquery-query` | BigQuery `jobs.query` and result polling | `read`, or `write` with a fixed statement | `project:location:jobId`, with the DML affected-row count |
 | `slack-post-message` | Slack `chat.postMessage` to a channel | `write` | `channel:ts`, only when Slack answers `ok: true` |
 | `slack-thread-reply` | Slack `chat.postMessage` in a thread | `write` | `channel:ts`, only when Slack answers `ok: true` |
@@ -542,6 +543,131 @@ send one, and `Accept: application/vnd.github+json`.
       "receipt": {
         "provider_ref": [
           "/html_url"
+        ]
+      }
+    }
+  ]
+}
+```
+
+## PagerDuty Events v2
+
+Choose **PagerDuty** in **Add connection** to bind this policy to the fixed
+destination with JSON body authentication. The v2 `omit_when` rule drops
+only the named top-level body fields for a reviewed enum value. This keeps
+resolve events free of trigger data. See [Page on-call](/webhooks/page-on-call/).
+
+{/* preset: pagerduty {} */}
+
+```json
+{
+  "version": 2,
+  "max_requests": 1,
+  "max_requests_per_minute": 30,
+  "routes": [
+    {
+      "id": "enqueue",
+      "method": "POST",
+      "path": "/v2/enqueue",
+      "effect": "write",
+      "parameters": {
+        "event_action": {
+          "type": "string",
+          "max_length": 7,
+          "enum": [
+            "trigger",
+            "resolve"
+          ]
+        },
+        "dedup_key": {
+          "type": "string",
+          "max_length": 255
+        },
+        "summary": {
+          "type": "string",
+          "max_length": 1024
+        },
+        "source": {
+          "type": "string",
+          "max_length": 255
+        },
+        "severity": {
+          "type": "string",
+          "max_length": 8,
+          "enum": [
+            "critical",
+            "error",
+            "warning",
+            "info"
+          ]
+        },
+        "links": {
+          "type": "array",
+          "max_items": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "href": {
+                "type": "string",
+                "max_length": 2048
+              }
+            }
+          }
+        },
+        "details": {
+          "type": "array",
+          "max_items": 8,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "max_length": 64
+              },
+              "value": {
+                "type": "string",
+                "max_length": 512
+              }
+            }
+          }
+        }
+      },
+      "body": {
+        "routing_key": {
+          "$credential": true
+        },
+        "event_action": {
+          "$parameter": "event_action"
+        },
+        "dedup_key": {
+          "$parameter": "dedup_key"
+        },
+        "payload": {
+          "summary": {
+            "$parameter": "summary"
+          },
+          "severity": {
+            "$parameter": "severity"
+          },
+          "source": {
+            "$parameter": "source"
+          },
+          "custom_details": {
+            "fields": {
+              "$parameter": "details"
+            }
+          }
+        },
+        "links": {
+          "$parameter": "links"
+        }
+      },
+      "omit_when": {
+        "parameter": "event_action",
+        "equals": "resolve",
+        "fields": [
+          "payload",
+          "links"
         ]
       }
     }

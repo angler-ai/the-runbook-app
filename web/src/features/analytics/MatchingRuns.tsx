@@ -81,13 +81,21 @@ export function MatchingRuns({
                 run.deleted ? (
                   'Deleted run'
                 ) : (
-                  <Link
-                    className="font-medium underline wrap-anywhere"
-                    to="/x/$exe"
-                    params={{ exe: run.id }}
-                  >
-                    {run.title || 'Untitled run'}
-                  </Link>
+                  <>
+                    <Link
+                      className="font-medium underline wrap-anywhere"
+                      to="/x/$exe"
+                      params={{ exe: run.id }}
+                    >
+                      {run.title || 'Untitled run'}
+                    </Link>
+                    {run.slack_feedback && (
+                      <span className="block text-sm">
+                        Slack feedback · {run.slack_feedback.up} helpful · {run.slack_feedback.down}{' '}
+                        unhelpful
+                      </span>
+                    )}
+                  </>
                 )
               }
             />

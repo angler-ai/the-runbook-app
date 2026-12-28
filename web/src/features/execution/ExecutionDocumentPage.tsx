@@ -181,9 +181,10 @@ function SectionWithLogs({
         key={section.step_run_id}
         section={section}
         executionId={executionId}
+        teamName={names.teamName}
         nameOf={names.nameOf}
       />
-      <StepAssignment section={section} nameOf={names.nameOf} />
+      <StepAssignment section={section} nameOf={names.nameOf} teamName={names.teamName} />
       <RunnerStep step={step} project={projectId ?? undefined} traceProject={traceProject} />
       <StepActions
         executionId={executionId}
@@ -195,6 +196,7 @@ function SectionWithLogs({
         names={names}
         onFormShownChange={setFormShown}
         runPaused={runPaused}
+        strictNote={false}
         project={projectId ?? undefined}
       />
     </div>
@@ -761,6 +763,12 @@ function RunPage({
               </FramedCard>
             ) : null}
             <RunNotices header={header} />
+            {doc.slack_feedback && (
+              <p className="text-sm">
+                Slack feedback · {doc.slack_feedback.up} helpful · {doc.slack_feedback.down}{' '}
+                unhelpful
+              </p>
+            )}
             {/* Live changes, read out politely and in batches (U11). */}
             <div role="log" aria-live="polite" aria-label="Run updates" className="sr-only">
               {announcements.map((entry) => (
@@ -893,7 +901,12 @@ function RunPage({
           </div>
           <div className="min-w-0 space-y-[18px] print:order-first">
             <RunDetails header={header} names={names} terminal={terminal} skipped={skipped} />
-            <Comments key={executionId} exe={executionId} user={me.data?.user?.id} />
+            <Comments
+              key={executionId}
+              exe={executionId}
+              user={me.data?.user?.id}
+              agent={me.data?.credential.actor_kind === 'agent'}
+            />
           </div>
         </div>
       </Tabs>

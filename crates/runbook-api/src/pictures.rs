@@ -295,6 +295,7 @@ async fn dispatch<B: Backends>(backends: &B, r: &Request) -> Result<Reply, Failu
                 if mutations.is_empty() {
                     let view = &snapshot.projects[&project];
                     let mut body = json!(ProjectView {
+                        agent_sponsor: None,
                         id: project.clone(),
                         org_id: record.org_id.clone(),
                         slug: view.slug.clone(),
@@ -326,6 +327,7 @@ async fn dispatch<B: Backends>(backends: &B, r: &Request) -> Result<Reply, Failu
                     return Ok(Reply::Json(
                         200,
                         json!(ProjectView {
+                            agent_sponsor: None,
                             id: project,
                             org_id: record.org_id.clone(),
                             slug,

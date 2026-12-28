@@ -19,7 +19,12 @@ const compiler: RunbookCompiler | null = await fs.access(wasmPath).then(
   () => null,
 );
 
-const params = { id: 'release-checks', title: 'Release checks: "prod"', me: 'Riley Chen' };
+const params = {
+  slack: { app: 'help', quick: 'quick', deep: 'deep', groups: [], follow: false },
+  id: 'release-checks',
+  title: 'Release checks: "prod"',
+  me: 'Riley Chen',
+};
 const directory = { users: [{ id: 'usr_01ARZ3NDEKTSV4RRFFQ69G5FAA', name: 'Riley Chen' }] };
 
 describe('templates', () => {
@@ -81,7 +86,7 @@ describe('names with $', () => {
     '%s',
     (title) => {
       for (const template of TEMPLATES) {
-        const src = templateSource(template, { id: 'x', title, me: 'Dana $$ Lee' });
+        const src = templateSource(template, { ...params, id: 'x', title, me: 'Dana $$ Lee' });
         const doc = parseDocument(src);
         expect(doc.errors).toEqual([]);
         const js = doc.toJS() as {
@@ -94,4 +99,59 @@ describe('names with $', () => {
       }
     },
   );
+});
+
+const slack = {
+  app: 'help',
+  quick: 'Quick: help',
+  deep: 'Research',
+  groups: ['S1', 'S2'],
+  follow: false,
+};
+
+describe('Slack agent', () => {
+  it.each([false, true])('compiles with follow-ups set to %s', (follow) => {
+    const source = templateSource(templateById('slack-agent'), {
+      ...params,
+      slack: { ...slack, follow },
+    });
+    const doc = parseDocument(source);
+    expect(doc.errors).toEqual([]);
+    expect(readBuilder(source).ok).toBe(true);
+    expect(doc.toJS().spec.triggers.slack[0]).toMatchObject({
+      app: 'help',
+      on: ['direct_message', 'mention'],
+      user_groups: ['S1', 'S2'],
+      follow_ups: follow,
+      reply: '${{ outputs.answer }}',
+    });
+    expect(doc.getIn(['spec', 'steps', 0, 'agent', 'name'])).toBe('Quick: help');
+    expect(doc.getIn(['spec', 'steps', 1, 'agent', 'name'])).toBe('Research');
+    expect(doc.getIn(['spec', 'steps', 0, 'outputs', 'action', 'metric'])).toBe(true);
+    expect(doc.toJS().spec.steps[0].outputs.action.options).toEqual(
+      follow ? ['answer', 'deep', 'none'] : ['answer', 'deep'],
+    );
+    if (compiler) expect(compiler.validate({ source }).diagnostics).toEqual([]);
+  });
+
+  it('guards silence against mentions and DMs even when triage returns none', () => {
+    const source = templateSource(templateById('slack-agent'), {
+      ...params,
+      slack: { ...slack, follow: true },
+    });
+    const doc = parseDocument(source);
+    expect(doc.getIn(['spec', 'triggers', 'slack', 0, 'inputs', 'follow_up'])).toBe(
+      "${{ !message.mentioned && message.channel_kind != 'im' }}",
+    );
+    expect(doc.getIn(['spec', 'outputs', 'answer'])).toContain(
+      "inputs.follow_up && steps.triage.outputs.action == 'none' ? '' :",
+    );
+    for (const index of [0, 1]) {
+      const pattern = doc.getIn(['spec', 'steps', index, 'outputs', 'answer', 'pattern']);
+      expect(typeof pattern).toBe('string');
+      const answer = new RegExp('^(?:' + String(pattern) + ')$', 'u');
+      expect(answer.test('  \n ')).toBe(false);
+      expect(answer.test('One\nTwo')).toBe(true);
+    }
+  });
 });

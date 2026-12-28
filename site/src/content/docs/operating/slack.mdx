@@ -10,6 +10,10 @@ import { Aside, Steps } from '@astrojs/starlight/components';
 People are told about work three ways: the web app's inbox, email, and
 Slack. Webhooks reach your own systems the same way.
 
+Use **Project settings → Slack notifications** to announce work from a
+run. To start a run from Slack and answer a question in the same thread,
+[set up a Slack agent](/agents/slack/). You can use both in one project.
+
 ## Email
 
 Approvals, assignments and handoffs, reminders, escalations and failed runs
@@ -25,11 +29,11 @@ retried and never holds up a run.
 A project can post its approvals, handoffs, reminders and failed runs to a
 Slack channel, two ways:
 
-| | The Runbook's Slack app |
-| --- | --- |
-| Set up by | The operator once, then project admins |
-| Messages | The same, with a button per approval option |
-| Decide from Slack | Yes, as the person who clicks. Destructive approvals open in the web app |
+| | Incoming webhook | Server-wide Slack app |
+| --- | --- | --- |
+| Set up by | A project admin | The operator once, then project admins |
+| Messages | A link to the run | A link and approval buttons |
+| Decide from Slack | No | Yes, subject to the organization's decision rules |
 
 ### Incoming webhook
 
@@ -126,3 +130,111 @@ the saved channel or webhook, even when there are unsaved edits. Project
 admins can send one test per project per minute. Slack delivery is best
 effort. Workers claim an event before posting, so a worker crash can lose
 a Slack post.
+
+## Slack apps for runbook triggers
+
+Organization admins can connect multiple apps in **Organization settings → Slack apps**.
+Each app belongs to one workspace. These connections are separate from the
+server-wide notification and approval app above.
+
+The server needs `RUNBOOK_WEBHOOK_SECRET_KEY` (32 bytes, base64 encoded)
+to encrypt credentials. Upgrade all servers and apply the database migrations
+before setting `RUNBOOK_ENABLE_V07_FORMATS=1` to allow Slack trigger publication.
+
+1. Choose **Add app**. Enter a name and a stable slug for use in
+   `spec.triggers.slack[].app`. Choose whether to allow follow-ups.
+2. For an existing app, choose **I already have a Slack app** and **Show settings** (see below). For a new app, choose **Show manifest** and copy it. In Slack, create an app from the
+   manifest and install it in the intended workspace.
+3. Enter the Slack app ID, Bot User OAuth Token and signing secret. Choose
+   the projects allowed to publish triggers. All projects includes future
+   projects. Keep contact redaction on to remove email addresses and formatted
+   phone numbers from replies.
+4. Save and choose **Test connection**. The test checks the bot identity,
+   lists missing permissions and reports whether an event has ever arrived.
+   The last event time appears beside the workspace.
+
+With follow-ups enabled, Slack sends **every message in every public and
+private channel the app joins**, including messages that do not mention
+the bot. A trigger must also opt in with `follow_ups: true`. If you change
+this setting, update Slack subscriptions and reinstall if prompted. See how to
+[restore the previous URLs](/agents/slack/#go-back-to-the-old-addresses).
+
+To rotate a credential, edit the app and enter its replacement. Blank fields
+keep their saved values. To retire an app, disable it, then republish any
+runbooks that use it without those triggers before deleting the app.
+
+### I already have a Slack app
+
+Add these settings individually. Replacing the manifest removes any existing
+features, permissions and subscriptions omitted from the replacement.
+
+- Add bot scopes `app_mentions:read`, `chat:write`, `im:history`, `channels:history`,
+  `groups:history`, `channels:read`, `groups:read`, `users:read`, `reactions:write`
+  and `usergroups:read`. Keep `users:read.email` for server-wide approvals.
+- Subscribe to `app_mention`, `message.im` and `agent_session_stopped`. Add
+  `message.channels` and `message.groups` only for follow-ups.
+- Enable agent view (`features.agent_view`) and set `agent_description` to
+  “Ask a question and get a runbook answer in this thread.”
+- Copy the two full URLs shown in the dialog. Event subscriptions use
+  `https://<host>/v1/slack/apps/<id>/events` and interactivity uses
+  `https://<host>/v1/slack/apps/<id>/interactions`. Slack supports one
+  destination for each. Changing them stops delivery to the previous URLs.
+  Reinstall if Slack prompts you.
+
+### Verify event delivery
+
+Save the token and signing secret in The Runbook before Slack verifies
+the request URL. If Slack already tried to verify it, retry verification
+after saving. When this app also handles server-wide approvals, keep the
+signing secret in both places up to date. Existing approval buttons use the
+same permission checks at the new interactivity URL.
+
+Mention the app in an internal channel or send it a direct message. The app
+checks workspace membership and any configured user groups. A channel with
+guests or external members cannot start a run. A failed lookup also prevents
+the run. Successful checks are cached for five minutes.
+
+Runs in one thread start in order. A follow-up waits for five seconds of
+quiet, up to 30 seconds. A mention ends the wait. The limits are 20 starts
+per person per hour and [60 follow-up runs per thread per day](/operating/limits/#slack-agents).
+A batch of messages counts as one run. At the start of a run the trigger can read up to
+20 earlier messages (32 KiB total).
+The queue clears message text when a run starts or the message is dropped.
+Inputs copied into a run remain subject to project retention.
+
+Use **Pause** in the runbook's triggers to stop new starts. Resume skips
+missed messages. Archiving releases the route. Restore requires an enabled
+app and a route that no other runbook has claimed.
+
+## Thread replies
+
+Apply migration `0088_slack_replies.sql` before enabling the app. A mention
+or direct message shows Slack's working indicator, or an eyes reaction if
+Slack refuses the indicator. An unmentioned follow-up stays quiet until
+the trigger's `working` expression becomes true. A blank follow-up answer
+posts nothing. An explicit question gets a plain failure message with a
+run link if the run cannot produce an answer.
+
+If a mention or direct message waits ten minutes behind an earlier run,
+the app posts one waiting notice and clears its indicator. The request
+still runs when its turn comes. A successful run with no answer posts a
+short notice for mentions and direct messages. Other empty replies stay silent.
+
+Answers go to the original thread, in order. The server removes likely
+email addresses and formatted phone numbers by default. It keeps
+unformatted 10-digit numbers. Review the app's redaction
+setting before sharing sensitive information. Pattern matching cannot
+identify every kind of personal data.
+
+Until the app receives a signed interaction at its new URL, approval
+requests link to the run. Once interactions are verified, an approval
+can be decided with buttons under the organization's existing rules.
+Add `users:read.email` and reinstall the app to let Slack share the
+verified account address used for approval checks. Answer buttons collect
+one vote per Slack user. The run and **Analytics → Matching runs** show
+the totals.
+
+If Slack stops accepting replies, look under **Organization settings →
+Slack apps**. Check the bot token, channel membership, whether the channel
+was archived and whether the original message still exists. A permanently
+failed delivery releases the next request in the thread.

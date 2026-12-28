@@ -1,3 +1,8 @@
+import {
+  CONNECTION_LIMIT_CEILINGS,
+  CONNECTION_LIMIT_DEFAULTS,
+  type ConnectionLimits,
+} from '../../../../runner/packages/shared/src/contracts/internal';
 import { useFormDraft, type useUnsavedForms } from '../runner/useUnsavedForms';
 import { environmentCredentialId } from '../../../../runner/packages/shared/src/credential-source';
 import { useRunnerRoot } from '../runner/roots';
@@ -76,6 +81,7 @@ export type Agent = {
         environment_overrides?: AgentOverrides;
         egress?: EgressRule[];
         limits?: AgentLimits;
+        connection_limits?: ConnectionLimits;
         sandbox?: { size: Environment['size'] };
       })
     | null;
@@ -437,6 +443,23 @@ export function AgentConfiguration({
           ],
     );
     if (missing.length) throw new FieldError(missing);
+    const requests = numberField(data, 'managed-requests', 'Managed requests', {
+      min: 1,
+      max: CONNECTION_LIMIT_CEILINGS.requests,
+      integer: true,
+    });
+    const bytes = numberField(data, 'response-bytes', 'Response bytes', {
+      min: 1,
+      max: CONNECTION_LIMIT_CEILINGS.response_bytes,
+      integer: true,
+    });
+    const connectionLimits =
+      requests === null && bytes === null
+        ? null
+        : {
+            requests: requests ?? CONNECTION_LIMIT_DEFAULTS.requests,
+            response_bytes: bytes ?? CONNECTION_LIMIT_DEFAULTS.response_bytes,
+          };
     const existingLimits = { ...config?.limits };
     for (const key of caps) delete existingLimits[key];
     return {
@@ -454,6 +477,9 @@ export function AgentConfiguration({
           ]
         : [],
       environment_id: environmentId || null,
+      ...((connectionLimits || config?.connection_limits) && {
+        connection_limits: connectionLimits,
+      }),
       limits: {
         ...existingLimits,
         ...Object.fromEntries(Object.entries(limits).filter(([, value]) => value != null)),
@@ -839,6 +865,35 @@ export function AgentConfiguration({
                 </Field>
               </div>
             </FormSection>
+            {!isAnthropicGroup && (
+              <FormSection
+                title="Managed connections"
+                description="Each step shares these limits across all managed connections. Leave both blank for 32 requests and 4 MiB of response data."
+              >
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Managed requests">
+                    <Input
+                      name="managed-requests"
+                      inputMode="numeric"
+                      placeholder="32"
+                      defaultValue={config?.connection_limits?.requests}
+                    />
+                  </Field>
+                  <Field label="Response bytes">
+                    <Input
+                      name="response-bytes"
+                      inputMode="numeric"
+                      placeholder="4194304"
+                      defaultValue={config?.connection_limits?.response_bytes}
+                    />
+                  </Field>
+                </div>
+                <p className="text-sm text-fg-muted">
+                  Up to 200 requests and 33,554,432 bytes (32 MiB). Each connection’s policy still
+                  applies.
+                </p>
+              </FormSection>
+            )}
             <FormSection title="Access">
               {toolSections}
               <section className="grid gap-3" id="agent-egress">

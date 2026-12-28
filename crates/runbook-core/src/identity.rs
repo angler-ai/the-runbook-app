@@ -249,6 +249,7 @@ pub fn handoff_recipients(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OrgAction {
+    ManageSlackApps,
     CreateUser,
     CreateTeam,
     CreateProject,

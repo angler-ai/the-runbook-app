@@ -207,7 +207,7 @@ fn step_run(
 #[ignore = "requires DATABASE_URL; creates and drops only test-owned databases"]
 async fn claim_generation_fences_every_actor_write() {
     with_factory(async |f| {
-        let (store, directory) = started(f, TWO_TASKS, "actor-check").await;
+        let (store, directory) = Box::pin(started(f, TWO_TASKS, "actor-check")).await;
         let w = work(&store, &directory).await;
         let first = step_run(&w, "first");
         let claim_id: ClaimId = "clm_00000000000000000000000001".parse().unwrap();

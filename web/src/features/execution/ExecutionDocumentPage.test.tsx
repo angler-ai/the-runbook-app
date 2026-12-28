@@ -2760,7 +2760,7 @@ describe('strict and agent steps offer only what the server allows (LANG7 review
     });
     server.use(...baseHandlers(doc));
     renderDoc();
-    expect(await screen.findByText(/assigned to .* \(strict\)/i)).toBeInTheDocument();
+    expect(await screen.findByText(/strict assignee: .* \(only they can claim it\)/i)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Claim this step' })).not.toBeInTheDocument();
   });
 

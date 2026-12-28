@@ -91,6 +91,9 @@ pub struct DirectoryUserView {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectView {
+    /// Sponsor of the creating agent when recorded in the organization audit log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_sponsor: Option<UserId>,
     pub id: ProjectId,
     pub org_id: OrganizationId,
     pub slug: String,
@@ -101,6 +104,9 @@ pub struct ProjectView {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TeamView {
+    /// Sponsor of the creating agent when recorded in the organization audit log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_sponsor: Option<UserId>,
     pub id: TeamId,
     pub org_id: OrganizationId,
     pub slug: String,

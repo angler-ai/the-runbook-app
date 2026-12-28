@@ -1488,6 +1488,64 @@
       "class": "rejected"
     },
     {
+      "path": "spec.triggers.slack.*.id",
+      "value": "ask",
+      "class": "supported",
+      "owner": "Slack"
+    },
+    {
+      "path": "spec.triggers.slack.*.app",
+      "value": "help",
+      "class": "supported",
+      "owner": "Slack"
+    },
+    {
+      "path": "spec.triggers.slack.*.on",
+      "value": [
+        "mention"
+      ],
+      "class": "supported",
+      "owner": "Slack"
+    },
+    {
+      "path": "spec.triggers.slack.*.channels",
+      "value": "any",
+      "class": "supported",
+      "owner": "Slack"
+    },
+    {
+      "path": "spec.triggers.slack.*.user_groups",
+      "value": [
+        "S1"
+      ],
+      "class": "supported",
+      "owner": "Slack"
+    },
+    {
+      "path": "spec.triggers.slack.*.follow_ups",
+      "value": true,
+      "class": "supported",
+      "owner": "Slack"
+    },
+    {
+      "path": "spec.triggers.slack.*.inputs.*",
+      "value": "${{ message.text }}",
+      "class": "supported",
+      "owner": "Slack"
+    },
+    {
+      "path": "spec.triggers.slack.*.reply",
+      "value": "${{ outputs.answer }}",
+      "class": "supported",
+      "owner": "Slack"
+    },
+    {
+      "path": "spec.triggers.slack.*.working",
+      "value": "${{ steps.ask.outputs.ready }}",
+      "class": "supported",
+      "owner": "Slack"
+    },
+    {
       "path": "spec.triggers.schedule.*.id",
       "value": "nightly",
       "class": "supported",

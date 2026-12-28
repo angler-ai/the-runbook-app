@@ -7,6 +7,10 @@ sidebar:
 
 import { Aside, Steps } from '@astrojs/starlight/components';
 
+For direct messages and mentions, use a [Slack trigger](/agents/slack/).
+The Runbook verifies Slack's signature and replies in the original thread.
+You can find the fields in the [Slack trigger reference](/reference/keys/#spectriggersslack).
+
 A [webhook trigger](/reference/keys/#spectriggerswebhook) starts a run when
 something calls
 `POST /v1/projects/{project}/runbooks/{runbook}/triggers/{id}`. The pages

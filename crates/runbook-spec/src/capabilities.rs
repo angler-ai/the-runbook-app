@@ -41,6 +41,9 @@ enum Context {
     Concurrency,
     Defaults,
     Retry,
+    Outputs,
+    Output,
+    Metric,
     Declarations(bool),
     Declaration(bool),
     Agents,
@@ -62,6 +65,8 @@ enum Context {
     Triggers,
     Schedules,
     Schedule,
+    SlackList,
+    Slack,
     Webhooks,
     Webhook,
     Foreach,
@@ -101,13 +106,14 @@ impl Context {
             Execution => "A4/A18/A19/B5",
             Concurrency | Queue => "B5",
             Defaults | Retry => "A5/A15/A18",
-            Declarations(_) | Declaration(_) | Type => "A4/A5",
+            Outputs | Output | Metric | Declarations(_) | Declaration(_) | Type => "A4/A5",
             Agents | AgentParams | AgentParamsData => "C1",
             Instructions => "A20",
             Evidence | EvidenceKinds | EvidenceKind => "A8/B8",
             Agent => "A5",
             AgentHints => "LANG9",
             DefaultsAgent | ApprovalAgent => "R0",
+            SlackList | Slack => "Slack",
             Triggers | Schedules | Schedule | Webhooks | Webhook => "LANG9b",
             Foreach => "A12",
             Loop => "A13",
@@ -154,6 +160,10 @@ impl Context {
             (Body, "agents") => Agents,
             (Body, "triggers") => Triggers,
             (Body, "vaults") => Data("AR"),
+            (Triggers, "slack") => SlackList,
+            (SlackList, _) if index => Slack,
+            (Slack, "id" | "app" | "reply" | "working" | "follow_ups") => Atom("Slack"),
+            (Slack, "inputs" | "on" | "channels" | "user_groups") => Data("Slack"),
             (Triggers, "schedule") => Schedules,
             (Triggers, "webhook") => Webhooks,
             (Schedules, _) if index => Schedule,
@@ -170,6 +180,10 @@ impl Context {
             (Execution, "concurrency") => Concurrency,
             (Concurrency, "key" | "limit") => Atom("B5"),
             (Concurrency, "on_conflict") => Queue,
+            (Outputs, _) => Output,
+            (Output, "metric") => Metric,
+            (Metric, "unit" | "title") => Atom("Metrics"),
+            (Output, key) => return Declaration(false).child(key),
             (Declarations(field), _) => Declaration(field),
             (Declaration(_), "type") => Type,
             (Declaration(_), "title" | "description" | "required" | "min" | "max") => Atom("A4/A5"),
@@ -213,7 +227,7 @@ impl Context {
             (Node, "labels") => Data("LANG9"),
             (Node, "with") => Data("A4/A5/A20/B3"),
             (Node, "checklist") => Data("A8"),
-            (Node, "outputs") => Declarations(false),
+            (Node, "outputs") => Outputs,
             (Node, "evidence") => Evidence,
             (Evidence, "required" | "accepted") => EvidenceKinds,
             (EvidenceKinds, _) if index => EvidenceKind,
@@ -285,7 +299,7 @@ impl Context {
             (Node, "call") => Call,
             (Call, "runbook" | "version") => Atom("LANG4"),
             (Call, "with") => Data("LANG4"),
-            (Call, "outputs") => Declarations(false),
+            (Call, "outputs") => Outputs,
             _ => return None,
         })
     }
@@ -473,6 +487,20 @@ pub fn uses_primary(spec: &crate::Spec) -> bool {
             Value::Array(a) => c
                 .child("0")
                 .is_some_and(|next| a.iter().any(|v| visit(next, v))),
+            _ => false,
+        }
+    }
+    visit(Context::Root, spec.source_json())
+}
+
+pub fn uses_metrics(spec: &crate::Spec) -> bool {
+    fn visit(c: Context, v: &Value) -> bool {
+        match v {
+            Value::Object(map) => map.iter().any(|(k, v)| {
+                matches!(c, Context::Output) && k == "metric"
+                    || c.child(k).is_some_and(|n| visit(n, v))
+            }),
+            Value::Array(a) => c.child("0").is_some_and(|n| a.iter().any(|v| visit(n, v))),
             _ => false,
         }
     }

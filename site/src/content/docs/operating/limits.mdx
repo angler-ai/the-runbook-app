@@ -51,6 +51,14 @@ These are fixed, so a runbook runs the same on every server:
 | An agent's lease | 10 minutes after the last heartbeat |
 | Idempotency keys | Replayed for 24 hours |
 
+## Slack agents
+
+A [Slack agent](/agents/slack/) allows 20 starts per person per hour and
+60 follow-up runs per thread per day. A batch of messages starts one run.
+Once the thread reaches the limit, mention the app to ask again.
+Runs see up to 20 earlier messages (32 KiB). Long answers use at most
+five Slack posts. Run and cost limits still apply.
+
 ## Tokens
 
 | | Lifetime |

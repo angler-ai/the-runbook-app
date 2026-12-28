@@ -64,6 +64,10 @@ pub struct Fake {
 
 #[derive(Default)]
 pub struct FakeSlack {
+    pub events: std::collections::BTreeSet<(String, String)>,
+    pub saved: Vec<(SlackAppRecord, SealedSecret, SealedSecret)>,
+    pub used_by: Vec<(ProjectId, String)>,
+    pub auth_error: Option<String>,
     pub app: Option<runbook_core::slack::SlackApp>,
     pub users_info: Option<Value>,
     /// `auth.test`'s `team_id`: the bot token's workspace (`T1` when unset).
@@ -335,7 +339,7 @@ impl ExecutionBackend for FakeExecutions {
 }
 
 #[derive(Clone)]
-pub struct FakeAuthoring(MemoryExecutionStore);
+pub struct FakeAuthoring(MemoryExecutionStore, Rc<RefCell<FakeSlack>>);
 impl AuthoringStore for FakeAuthoring {
     type Catalog = MemoryExecutionStore;
     fn catalog(&self) -> &MemoryExecutionStore {
@@ -358,9 +362,21 @@ impl AuthoringStore for FakeAuthoring {
         &self,
         _: u64,
         _: Option<RequestReplay>,
-        _: AuthoringCommand,
+        command: AuthoringCommand,
     ) -> Result<StoredResponse, StoreError> {
+        if matches!(command, AuthoringCommand::Publish { .. })
+            && !self.1.borrow().used_by.is_empty()
+        {
+            return Err(StoreError::InvalidBatch("slack_trigger.overlap"));
+        }
         Err(StoreError::Backend("fake.authoring"))
+    }
+    async fn slack_conflicts(
+        &self,
+        candidates: &[(RunbookId, Vec<runbook_spec::ir::SlackTrigger>)],
+    ) -> Result<Vec<(ProjectId, String)>, StoreError> {
+        assert_eq!(candidates[0].1[0].app, "help");
+        Ok(self.1.borrow().used_by.clone())
     }
 }
 impl AuthoringFactory for FakeAuthoring {
@@ -373,6 +389,9 @@ impl AuthoringFactory for FakeAuthoring {
         _: &OrganizationId,
         _: &RunbookId,
     ) -> Result<Option<ProjectId>, StoreError> {
+        if !self.1.borrow().used_by.is_empty() {
+            return Ok(Some(format!("prj_{:026}", 1).parse().unwrap()));
+        }
         Err(StoreError::Backend("fake.authoring"))
     }
 }
@@ -469,6 +488,19 @@ impl Backends for Fake {
     type Directory = MemoryDirectory;
     type Credentials = MemoryCredentials;
     type Execution = MemoryExecutionStore;
+    type SlackApps = FakeAppStore;
+    async fn slack_org(&self, id: &str) -> Result<Option<OrganizationId>, StoreError> {
+        Ok(self
+            .slack
+            .borrow()
+            .saved
+            .iter()
+            .find(|x| x.0.id == id)
+            .map(|x| x.0.org_id.clone()))
+    }
+    fn slack_apps(&self, org: &OrganizationId) -> Self::SlackApps {
+        FakeAppStore(org.clone(), self.slack.clone())
+    }
     type Webhooks = MemoryWebhooks;
     type Images = ();
     type ImagePermit = ();
@@ -498,7 +530,7 @@ impl Backends for Fake {
         self.executions.clone()
     }
     fn authoring(&self) -> FakeAuthoring {
-        FakeAuthoring(self.store.clone())
+        FakeAuthoring(self.store.clone(), self.slack.clone())
     }
     fn runners(&self) -> Self::Runners {
         runbook_core::runners::Unsupported
@@ -548,8 +580,12 @@ impl Backends for Fake {
     ) -> Result<Value, String> {
         let slack = self.slack.borrow();
         match (method, slack.users_info.clone()) {
+            ("auth.test", _) if slack.auth_error.is_some() => {
+                Err(slack.auth_error.clone().unwrap())
+            }
+            ("bots.info", _) => Ok(serde_json::json!({"bot":{"app_id":"A1"}})),
             ("auth.test", _) => Ok(
-                serde_json::json!({"ok": true, "team_id": slack.team_id.as_deref().unwrap_or("T1")}),
+                serde_json::json!({"ok": true,"user_id":"U1","bot_id":"B1","granted_scopes":runbook_core::slack_apps::SCOPES, "team_id": slack.team_id.as_deref().unwrap_or("T1")}),
             ),
             ("users.info", Some(info)) => Ok(info),
             _ => Err("slack_fake".into()),
@@ -698,4 +734,110 @@ pub fn request(
 /// Drive a router future on this thread (the fakes never wait).
 pub fn run<F: std::future::Future>(future: F) -> F::Output {
     runbook_mcp::backend::block_on(future)
+}
+
+use runbook_core::slack_apps::{SlackAppError, SlackAppRecord, SlackAppStore, SlackSecrets};
+pub struct FakeAppStore(OrganizationId, Rc<RefCell<FakeSlack>>);
+impl SlackAppStore for FakeAppStore {
+    async fn interaction(
+        &self,
+        _: &str,
+        _: Option<runbook_core::slack_apps::Feedback<'_>>,
+    ) -> Result<bool, StoreError> {
+        Ok(true)
+    }
+    async fn accept(
+        &self,
+        _: &SlackAppRecord,
+        event: runbook_core::slack_events::Incoming,
+    ) -> Result<bool, StoreError> {
+        if let runbook_core::slack_events::Incoming::Message { message: m, .. } = event
+            && (m.mentioned || m.channel_kind == "im")
+        {
+            return Ok(self.1.borrow_mut().events.insert((m.channel, m.ts)));
+        }
+        Ok(false)
+    }
+    async fn owns_step(&self, _: &str, step: &str) -> Result<bool, StoreError> {
+        Ok(step == format!("sr_{:026}", 9))
+    }
+    async fn get(&self, id: &str) -> Result<Option<SlackAppRecord>, StoreError> {
+        Ok(self.list().await?.into_iter().find(|a| a.id == id))
+    }
+    async fn by_slug(&self, slug: &str) -> Result<Option<SlackAppRecord>, StoreError> {
+        Ok(self.list().await?.into_iter().find(|a| a.slug == slug))
+    }
+    async fn list(&self) -> Result<Vec<SlackAppRecord>, StoreError> {
+        Ok(self
+            .1
+            .borrow()
+            .saved
+            .iter()
+            .filter(|(a, _, _)| a.org_id == self.0)
+            .map(|(a, _, _)| a.clone())
+            .collect())
+    }
+    async fn save(
+        &self,
+        _: runbook_core::slack_apps::SlackAppActor<'_>,
+        app: &SlackAppRecord,
+        create: bool,
+        token: Option<SealedSecret>,
+        signing: Option<SealedSecret>,
+    ) -> Result<SlackAppRecord, StoreError> {
+        let mut slack = self.1.borrow_mut();
+        if create {
+            if slack.saved.iter().any(|(a, _, _)| {
+                a.org_id == self.0 && (a.api_app_id == app.api_app_id || a.slug == app.slug)
+            }) {
+                return Err(StoreError::InvalidBatch("slack_app.exists"));
+            }
+            slack
+                .saved
+                .push((app.clone(), token.unwrap(), signing.unwrap()));
+        } else {
+            let row = slack
+                .saved
+                .iter_mut()
+                .find(|v| v.0.id == app.id && v.0.org_id == self.0)
+                .unwrap();
+            row.0 = app.clone();
+            if let Some(t) = token {
+                row.1 = t;
+            }
+            if let Some(s) = signing {
+                row.2 = s;
+            }
+        }
+        Ok(app.clone())
+    }
+    async fn delete(
+        &self,
+        _: runbook_core::slack_apps::SlackAppActor<'_>,
+        id: &str,
+    ) -> Result<Vec<(ProjectId, String)>, StoreError> {
+        let mut s = self.1.borrow_mut();
+        if s.used_by.is_empty() {
+            s.saved.retain(|v| v.0.id != id || v.0.org_id != self.0);
+        }
+        Ok(s.used_by.clone())
+    }
+    async fn sealed_secrets(&self, id: &str) -> Result<SlackSecrets, StoreError> {
+        let s = self.1.borrow();
+        let row = s
+            .saved
+            .iter()
+            .find(|v| v.0.id == id && v.0.org_id == self.0)
+            .ok_or(StoreError::NotFound)?;
+        Ok(SlackSecrets {
+            token: row.1.clone(),
+            signing: row.2.clone(),
+        })
+    }
+    async fn note_event(&self, _: &str, _: i64) -> Result<(), StoreError> {
+        Ok(())
+    }
+    async fn note_error(&self, _: &str, _: Option<SlackAppError>) -> Result<(), StoreError> {
+        Ok(())
+    }
 }

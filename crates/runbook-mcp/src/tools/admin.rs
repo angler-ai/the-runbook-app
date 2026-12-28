@@ -3,10 +3,8 @@
 //! authoring (CLI parity, v0.1.3). Each tool sends the same requests as its
 //! CLI command and pages through every list.
 //!
-//! Left to people and the CLI on purpose: changing who has access (users,
-//! invitations, project and team membership, tokens), and anything that
-//! would put a secret in the model's context (a new webhook's signing
-//! secret, a Slack webhook URL).
+//! Access changes use the same API permissions as the CLI. Secret issuance
+//! and private setup are handed to a person in tools/control.rs.
 use super::{
     Args, Keys, Res, execution_id, idempotency_key, object, pattern, project, runbook, s,
     step_run_id, string_list, tool,
@@ -93,7 +91,7 @@ pub(super) fn definitions() -> Vec<Value> {
         // Projects and teams (writes).
         tool(
             "create_project",
-            "Create a project; you become its admin. Needs an organization role that may create projects.",
+            "Create a project as an organization owner or admin. Sponsored agents need everyday actions enabled and an organization-wide credential.",
             false,
             json!({"slug": pattern(NAME, "Lowercase kebab-case slug"), "title": s("Title"),
                    "org_id": org(), "idempotency_key": idempotency_key()}),
@@ -110,7 +108,7 @@ pub(super) fn definitions() -> Vec<Value> {
         ),
         tool(
             "create_team",
-            "Create a team in the organization.",
+            "Create a team as an organization owner or admin. Sponsored agents need everyday actions enabled and an organization-wide credential.",
             false,
             json!({"slug": pattern(NAME, "Lowercase kebab-case slug"), "title": s("Title"),
                    "org_id": org(), "idempotency_key": idempotency_key()}),
@@ -391,7 +389,7 @@ pub(super) fn handles(name: &str) -> bool {
 
 /// `org_id`, or the only organization the credential sees (`/v1/me` names
 /// it for a credential that may not list organizations).
-async fn org_id<B: AsyncBackend + ?Sized>(b: &mut B, a: &Args<'_>) -> Res<String> {
+pub(super) async fn org_id<B: AsyncBackend + ?Sized>(b: &mut B, a: &Args<'_>) -> Res<String> {
     if let Some(org) = a.opt("org_id") {
         return Ok(ops::check_segment("org", org)?.to_owned());
     }
@@ -419,7 +417,7 @@ async fn org_id<B: AsyncBackend + ?Sized>(b: &mut B, a: &Args<'_>) -> Res<String
 
 /// A `prj_` ID as given, or the ID of the project with this slug in any
 /// organization the credential sees (directory routes take IDs only).
-async fn project_id<B: AsyncBackend + ?Sized>(b: &mut B, a: &Args<'_>) -> Res<String> {
+pub(super) async fn project_id<B: AsyncBackend + ?Sized>(b: &mut B, a: &Args<'_>) -> Res<String> {
     let given = ops::check_segment("project", a.str("project"))?;
     if given.starts_with("prj_") {
         return Ok(given.to_owned());
@@ -439,7 +437,11 @@ async fn project_id<B: AsyncBackend + ?Sized>(b: &mut B, a: &Args<'_>) -> Res<St
     ))
 }
 
-async fn team_id<B: AsyncBackend + ?Sized>(b: &mut B, org: &str, team: &str) -> Res<String> {
+pub(super) async fn team_id<B: AsyncBackend + ?Sized>(
+    b: &mut B,
+    org: &str,
+    team: &str,
+) -> Res<String> {
     let team = ops::check_segment("team", team)?;
     if team.starts_with("team_") {
         return Ok(team.to_owned());

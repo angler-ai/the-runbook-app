@@ -32,7 +32,23 @@ pub struct ContinuationView {
     pub repeat_approvals: Vec<String>,
     pub approval_reason: String,
 }
+pub const METRICS_PATH: &str = "/v1/projects/{project}/runbooks/{runbook}/metrics";
+pub const METRIC_VALUES_PATH: &str = "/v1/projects/{project}/runbooks/{runbook}/metrics/values";
 pub const EXECUTION_ROUTES: &[PublicRoute] = &[
+    PublicRoute {
+        method: "GET",
+        path: METRICS_PATH,
+        request: None,
+        response: Some("RunMetrics"),
+        status: 200,
+    },
+    PublicRoute {
+        method: "GET",
+        path: METRIC_VALUES_PATH,
+        request: None,
+        response: Some("MetricValues"),
+        status: 200,
+    },
     PublicRoute {
         method: "GET",
         path: "/v1/executions/{exe}/comments",

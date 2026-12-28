@@ -12,6 +12,7 @@ import {
   SelectItem,
   SelectTrigger,
 } from '../../ui/primitives/select';
+import { useSlackApps } from './hooks';
 import { eventName } from '../runner/Audit';
 import { useDirectoryNames } from '../context/names';
 
@@ -39,6 +40,12 @@ const actions: Record<string, string> = {
   'project.function_capacity_changed': 'changed the function limit',
   'project.publish_policy_changed': 'changed the publishing policy',
   'claim.released': 'released a claim',
+  'project.created': 'created a project',
+  'team.created': 'created a team',
+  'slack_app.created': 'created Slack app',
+  'slack_app.updated': 'updated Slack app',
+  'slack_app.deleted': 'deleted Slack app',
+  'agent_everyday_actions.changed': 'changed everyday actions for agents',
   'security.changed': 'changed the security policy',
   'runbook.archived': 'archived a runbook',
   'runbook.restored': 'restored a runbook',
@@ -55,12 +62,27 @@ const actions: Record<string, string> = {
   'execution.archived': 'archived a run',
   'execution.deleted': 'deleted a run',
 };
-export function sentence(e: Schemas['AuditEntry'], name: (id: string) => string) {
+export function sentence(
+  e: Schemas['AuditEntry'],
+  name: (id: string) => string,
+  targetName?: (id: string) => string | undefined,
+) {
   const actor = e.actor_id
     ? name(e.actor_id) + (e.actor_kind === 'agent' ? '’s agent' : '')
     : eventName(e.actor_kind);
   const target = e.target_id && e.target_kind === 'person' ? name(e.target_id) : 'a member';
+  const title = e.target_id && targetName?.(e.target_id);
   switch (e.action) {
+    case 'team.created':
+      return title ? `${actor} created the team ${title}.` : `${actor} created a team.`;
+    case 'project.created':
+      return title ? `${actor} created the project ${title}.` : `${actor} created a project.`;
+    case 'slack_app.created':
+    case 'slack_app.updated':
+    case 'slack_app.deleted':
+      return `${actor} ${actions[e.action]} ${title ?? e.target_id}${e.new_value ? ' (' + e.new_value + ')' : ''}.`;
+    case 'agent_everyday_actions.changed':
+      return `${actor} turned ${e.new_value === 'true' ? 'on' : 'off'} everyday actions for agents.`;
     case 'member.role':
       return `${actor} changed ${target}’s role from ${e.old_value} to ${e.new_value}.`;
     case 'member.suspended':
@@ -80,8 +102,18 @@ type Props = {
   change: (q: AuditFilters) => void;
   users: { id: string; name: string }[];
   projects: { id: string; title: string }[];
+  teams: { id: string; title: string }[];
+  canReadApps: boolean;
 };
-export function OrganizationAudit({ org, filters, change, users, projects }: Props) {
+export function OrganizationAudit({
+  org,
+  filters,
+  change,
+  users,
+  projects,
+  teams,
+  canReadApps,
+}: Props) {
   const directory = useDirectoryNames(true);
   const nameOf = (id: string) => {
     const name = directory.nameOf(id);
@@ -142,6 +174,11 @@ export function OrganizationAudit({ org, filters, change, users, projects }: Pro
       ).data!,
   });
   const rows = query.data?.items ?? [];
+  const apps = useSlackApps(org, canReadApps && rows.some((e) => e.target_kind === 'slack_app'));
+  const targetName = (id: string) =>
+    projects.find((p) => p.id === id)?.title ??
+    teams.find((t) => t.id === id)?.title ??
+    (canReadApps ? apps.data?.find((app) => app.id === id)?.name : undefined);
   const first = { ...filters };
   delete first.cursor;
   async function download() {
@@ -254,11 +291,13 @@ export function OrganizationAudit({ org, filters, change, users, projects }: Pro
           id: e.id,
           values: [Date.parse(e.at)],
           cells: [
-            new Date(e.at).toLocaleString(),
-            sentence(e, nameOf),
+            <time key="time" dateTime={e.at} className="whitespace-nowrap">
+              {new Date(e.at).toLocaleString()}
+            </time>,
+            sentence(e, nameOf, targetName),
             projectName(e.project_id),
             <details key="details">
-              <summary className="cursor-pointer text-accent">Details</summary>
+              <summary className="cursor-pointer whitespace-nowrap text-accent">Details</summary>
               <dl className="mt-2 grid gap-2 text-sm">{details(e)}</dl>
             </details>,
           ],

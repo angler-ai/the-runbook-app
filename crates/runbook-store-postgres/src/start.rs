@@ -170,6 +170,9 @@ impl StartStore for PostgresExecutionStore {
                 (None, None) => {}
                 _ => return Err(StoreError::InvalidBatch("continuation.source_changed")),
             }
+            if commit.record.context.created_by.starts_with("slack:") {
+                crate::slack_events::fence(c,&self.scope,&commit.record,id).await?;
+            }
             if let Some(tick) = self.schedule_tick_ms {
                 let state: runbook_core::triggers::PauseState = crate::notify::lock_trigger_state(
                     c, &self.scope, rb, &commit.record.context.created_by,
@@ -186,6 +189,10 @@ impl StartStore for PostgresExecutionStore {
                     return Err(StoreError::NotFound);
                 }
                 other => other?,
+            }
+            if commit.has_metrics && commit.record.draft_test.is_none() && commit.record.version.is_some(){
+                c.execute("INSERT INTO runbook.run_metric(role,org_id,project_id,runbook_id,execution_id)
+                  VALUES ('pending',$1,$2,$3,$4)",&[&self.scope.org_id.as_str(), &self.scope.project_id.as_str(),&rb,&id.as_str()]).await.map_err(db)?;
             }
             // CF6: count the start in its month (refused past the limit; the
             // transaction rolls the count back if anything later fails).

@@ -102,6 +102,7 @@ pub async fn refresh(
         let mut retired = 0;
         if rows.len() < limit {
             let spare = int((limit - rows.len()) as u64)?;
+            metrics::repair(c, spare).await?;
             retired = c.execute(REPAIR, &[&spare]).await.map_err(db)?;
             rows.extend(c.query(CLAIM, &[&spare]).await.map_err(db)?);
         }
@@ -365,10 +366,13 @@ impl PostgresExecutionStore {
                    started_at_ms=excluded.started_at_ms,completed_at_ms=excluded.completed_at_ms,
                    duration_ms=excluded.duration_ms,refreshed_ms=excluded.refreshed_ms
                  WHERE a.project_id=excluded.project_id AND (a.sequence<excluded.sequence
-                   OR (a.sequence=excluded.sequence AND a.membership_sequence IS DISTINCT FROM a.sequence))",
+                   OR (a.sequence=excluded.sequence AND (a.membership_sequence IS DISTINCT FROM a.sequence OR $13::bool)))",
                 &[&id,&org,&project,&rb,&run.scope.version.map(i64::from),&int(run.sequence)?,&label(&run.status)?,&run.start_kind,
-                &run.scope.created_at_ms,&run.started_at_ms,&run.completed_at_ms,&run.duration_ms]).await.map_err(db)?;
+                &run.scope.created_at_ms,&run.started_at_ms,&run.completed_at_ms,&run.duration_ms,&facts.has_metrics]).await.map_err(db)?;
         if changed > 0 {
+            if facts.has_metrics {
+                metrics::save(c, &run, &facts.metrics).await?;
+            }
             for table in ["analytics_step", "analytics_cost"] {
                 c.execute(
                     &format!("DELETE FROM runbook.{table} WHERE execution_id=$1 AND org_id=$2"),
@@ -398,5 +402,6 @@ impl PostgresExecutionStore {
     }
 }
 
+pub mod metrics;
 mod read;
 pub use read::query;

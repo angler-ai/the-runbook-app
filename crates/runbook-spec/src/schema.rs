@@ -21,7 +21,17 @@ use crate::Diagnostic;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct MetricSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DataSchema {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metric: Option<MetricSpec>,
     pub kind: DataType,
     pub required: bool,
     pub default: DefaultValue,
@@ -319,6 +329,7 @@ pub const MAX_PATTERN_BYTES: usize = 64 * 1024;
 fn empty_schema(kind: DataType) -> DataSchema {
     DataSchema {
         kind,
+        metric: None,
         required: false,
         default: DefaultValue::Missing,
         min: None,
@@ -335,17 +346,26 @@ fn empty_schema(kind: DataType) -> DataSchema {
 /// Parse a closed object whose properties are named source declarations.
 pub fn parse_declarations(value: &Value) -> Result<DataSchema, Vec<Diagnostic>> {
     check_schema_tree(value, true)?;
-    declarations(value, "")
+    declarations(value, "", false)
 }
 
-fn declarations(value: &Value, path: &str) -> Result<DataSchema, Vec<Diagnostic>> {
+pub(crate) fn step_outputs(value: &Value) -> Result<DataSchema, Vec<Diagnostic>> {
+    check_schema_tree(value, true)?;
+    declarations(value, "", true)
+}
+
+fn declarations(value: &Value, path: &str, outputs: bool) -> Result<DataSchema, Vec<Diagnostic>> {
     let map = value
         .as_object()
         .ok_or_else(|| vec![diagnostic("spec.invalid_schema", path)])?;
     let mut properties = BTreeMap::new();
     let mut errors = Vec::new();
     for (name, value) in map {
-        match declaration(value, &property_path(path, name)) {
+        match declaration(
+            value,
+            &property_path(path, name),
+            outputs.then_some(name.as_str()),
+        ) {
             Ok(schema) => {
                 properties.insert(name.clone(), schema);
             }
@@ -362,10 +382,22 @@ fn declarations(value: &Value, path: &str) -> Result<DataSchema, Vec<Diagnostic>
 /// Parse one declaration, rejecting malformed or inapplicable constraints.
 pub fn parse_schema(value: &Value) -> Result<DataSchema, Vec<Diagnostic>> {
     check_schema_tree(value, false)?;
-    declaration(value, "")
+    declaration(value, "", None)
 }
 
-fn declaration(value: &Value, path: &str) -> Result<DataSchema, Vec<Diagnostic>> {
+fn credential_literal(s: &str) -> bool {
+    static SECRET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+        r"(?i)trb_(pat|svc|gsy|exe|exr)_|gh[pos]_|github_pat_|xox[a-z]-|(?:AKIA|ASIA)[A-Z0-9]{16}|-----BEGIN .*PRIVATE KEY|bearer\s+|(?:token|secret|signature|password|authorization|sig)\s*[:=]"
+    ).unwrap()
+    });
+    SECRET.is_match(s)
+}
+fn declaration(
+    value: &Value,
+    path: &str,
+    output: Option<&str>,
+) -> Result<DataSchema, Vec<Diagnostic>> {
     let invalid = |key: &str| {
         vec![diagnostic(
             "spec.invalid_schema",
@@ -378,6 +410,9 @@ fn declaration(value: &Value, path: &str) -> Result<DataSchema, Vec<Diagnostic>>
     };
     let map = value.as_object().ok_or_else(|| invalid(""))?;
     for key in map.keys() {
+        if output.is_some() && key == "metric" {
+            continue;
+        }
         if !key.starts_with("x-")
             && !matches!(
                 key.as_str(),
@@ -451,10 +486,11 @@ fn declaration(value: &Value, path: &str) -> Result<DataSchema, Vec<Diagnostic>>
             items: Box::new(declaration(
                 map.get("items").ok_or_else(|| invalid("items"))?,
                 &property_path(path, "items"),
+                None,
             )?),
         },
         "object" => match map.get("properties") {
-            Some(value) => declarations(value, &property_path(path, "properties"))?.kind,
+            Some(value) => declarations(value, &property_path(path, "properties"), false)?.kind,
             None => DataType::Object {
                 properties: BTreeMap::new(),
             },
@@ -489,6 +525,82 @@ fn declaration(value: &Value, path: &str) -> Result<DataSchema, Vec<Diagnostic>>
         }
     }
     let mut schema = empty_schema(kind);
+    if let (Some(output), Some(value)) = (output, map.get("metric"))
+        && value != false
+    {
+        let at = property_path(path, "metric");
+        if !matches!(
+            schema.kind,
+            DataType::Number
+                | DataType::Integer
+                | DataType::Boolean
+                | DataType::Duration
+                | DataType::Enum { .. }
+        ) {
+            return Err(vec![diagnostic("spec.metric_type", &at)]);
+        }
+        let metric = if value == true {
+            MetricSpec {
+                title: None,
+                unit: None,
+            }
+        } else {
+            let opts = value.as_object().ok_or_else(|| invalid("metric"))?;
+            if opts.keys().any(|k| !matches!(k.as_str(), "title" | "unit")) {
+                return Err(invalid("metric"));
+            }
+            let field = |k: &str, n: usize| {
+                opts.get(k)
+                    .map(|v| {
+                        v.as_str()
+                            .filter(|s| {
+                                !s.trim().is_empty()
+                                    && s.chars().count() <= n
+                                    && !s.chars().any(char::is_control)
+                            })
+                            .map(str::to_owned)
+                            .ok_or_else(|| invalid("metric"))
+                    })
+                    .transpose()
+            };
+            MetricSpec {
+                title: field("title", 80)?,
+                unit: field("unit", 16)?,
+            }
+        };
+        // Cover the rerun form's credential keys and signed URL suffixes
+        // recognized by the streaming redactor. The spec cannot depend on core.
+        let name = output.to_ascii_lowercase().replace(['_', '-'], "");
+        if [
+            "password",
+            "passwd",
+            "secret",
+            "apikey",
+            "privatekey",
+            "authorization",
+            "credential",
+        ]
+        .iter()
+        .any(|part| name.contains(part))
+            || name.ends_with("signature")
+            // Only enums can carry literal token values. Other eligible
+            // types can safely report token counts or a signal ending in sig.
+            || matches!(&schema.kind, DataType::Enum { options }
+                if name.contains("token") || name.ends_with("sig")
+                    || options.iter().any(|s| credential_literal(s)))
+            || [
+                Some(output),
+                metric.title.as_deref(),
+                metric.unit.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(credential_literal)
+        {
+            return Err(vec![diagnostic("spec.metric_secret", &at)]);
+        }
+        schema.metric = Some(metric);
+    }
     if let Some(value) = map.get("pattern") {
         let pattern = value.as_str().ok_or_else(|| invalid("pattern"))?;
         if pattern.chars().count() > MAX_PATTERN_CHARS {

@@ -315,3 +315,36 @@ fn admin_commands_need_credentials() {
     assert!(err(&o).contains("runbook login"), "{}", err(&o));
     assert!(server.join().unwrap().is_empty());
 }
+#[test]
+fn agent_actions_reads_and_hands_changes_to_the_browser() {
+    let home = tempfile::tempdir().unwrap();
+    let setting = json!({"agent_everyday_actions":false});
+    let (host, server) = serve(vec![orgs(), Reply::json(200, setting.clone())]);
+    let output = cli(
+        &host,
+        home.path(),
+        &["org", "agent-actions", "--json"],
+        &token(),
+        None,
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&out(&output)).unwrap(),
+        setting
+    );
+    let seen = server.join().unwrap();
+    assert_eq!(line(&seen[1]), format!("GET /v1/orgs/{ORG}/agent-actions"));
+    // There is no API listening during the handoff.
+    let output = cli(
+        &host,
+        home.path(),
+        &["org", "agent-actions", "--edit", "--json"],
+        &token(),
+        None,
+    );
+    let body = serde_json::from_str::<serde_json::Value>(&out(&output)).unwrap();
+    assert_eq!(body["error"]["code"], "auth.browser_session_required");
+    assert_eq!(
+        body["page"],
+        format!("{host}/settings/organization?tab=security")
+    );
+}

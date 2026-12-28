@@ -128,14 +128,31 @@ pub(crate) fn version_record(row: &tokio_postgres::Row) -> Result<VersionRecord,
     })
 }
 
+// Check even when a semantic duplicate will reuse the latest number.
+// App permissions may have changed since that publication.
+async fn publication_index(
+    c: &Client,
+    scope: &TenantScope,
+    id: &RunbookId,
+    source: &str,
+) -> Result<Option<crate::schedules::Index>, StoreError> {
+    let index = crate::schedules::index(source);
+    if let Some(meta) = &index
+        && !meta.slack.is_empty()
+    {
+        crate::schedules::check_slack(c, scope, id, &meta.slack).await?;
+    }
+    Ok(index)
+}
+
 async fn insert_version(
     c: &Client,
     scope: &TenantScope,
     id: &RunbookId,
     prepared: &PreparedPublication,
     number: Option<NonZeroU32>,
-    branch: &Option<String>,
-    commit_sha: &Option<String>,
+    (branch, commit_sha): (&Option<String>, &Option<String>),
+    index: Option<crate::schedules::Index>,
 ) -> Result<(), StoreError> {
     c.execute(
         &format!(
@@ -158,14 +175,14 @@ async fn insert_version(
             &encode(&prepared.pins)?,
             &prepared.publication.as_ref().map(|v| &v.0),
             &prepared.publication.as_ref().map(|v| v.1),
-            &crate::schedules::index(&prepared.source)
-                .as_ref()
-                .map(encode)
-                .transpose()?,
+            &index.as_ref().map(encode).transpose()?,
         ],
     )
     .await
     .map_err(db)?;
+    if let (Some(n), Some(index)) = (number, index) {
+        crate::analytics::metrics::publish(c, scope, id, n.get(), &index.metrics).await?;
+    }
     if let Some(pins) =
         runbook_core::function_store::publication_functions(&prepared.source, &prepared.snapshot)?
     {
@@ -227,7 +244,17 @@ impl PostgresExecutionStore {
             {
                 return Ok(version_record(&row)?.view(id));
             }
-            insert_version(c, &self.scope, id, &prepared, None, &branch, &commit_sha).await?;
+            let index = crate::schedules::index(&prepared.source);
+            insert_version(
+                c,
+                &self.scope,
+                id,
+                &prepared,
+                None,
+                (&branch, &commit_sha),
+                index,
+            )
+            .await?;
             Ok(VersionView {
                 published_by: None,
                 published_at_ms: None,
@@ -436,6 +463,7 @@ impl PostgresExecutionStore {
             .await?;
         let now = crate::publish_proposals::now(c).await?;
         crate::publish_proposals::supersede(c, &self.scope, id, approved_proposal, now).await?;
+        let index = publication_index(c, &self.scope, id, &prepared.source).await?;
         let mut next = 1u32;
         if let Some(row) = &latest {
             if hash_of(row.get(2))? == prepared.semantic_hash {
@@ -456,7 +484,16 @@ impl PostgresExecutionStore {
         }
         let number =
             NonZeroU32::new(next).ok_or(StoreError::InvalidBatch("catalog.version_overflow"))?;
-        insert_version(c, &self.scope, id, &prepared, Some(number), &None, &None).await?;
+        insert_version(
+            c,
+            &self.scope,
+            id,
+            &prepared,
+            Some(number),
+            (&None, &None),
+            index,
+        )
+        .await?;
         let view = PublishedVersionView {
             warnings: prepared.warnings.clone(),
             runbook_id: id.clone(),
@@ -553,6 +590,7 @@ impl PostgresExecutionStore {
             .map_err(db)?;
         let now = crate::publish_proposals::now(c).await?;
         crate::publish_proposals::supersede(c, &self.scope, id, None, now).await?;
+        let index = publication_index(c, &self.scope, id, &prepared.source).await?;
         let mut next = 1u32;
         if let Some(row) = &latest {
             if hash_of(row.get(2))? == prepared.semantic_hash {
@@ -579,8 +617,8 @@ impl PostgresExecutionStore {
             id,
             &prepared,
             Some(number),
-            &branch,
-            &commit_sha,
+            (&branch, &commit_sha),
+            index,
         )
         .await?;
         let view = PublishedVersionView {

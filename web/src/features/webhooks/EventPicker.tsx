@@ -80,7 +80,6 @@ export function EventPicker({ selected, onChange, disabled }: EventPickerProps) 
                   checked={allOn}
                   disabled={disabled}
                   onChange={(event) => toggle(groupKinds, event.target.checked)}
-                  className="size-4 rounded border-border text-accent focus:ring-accent"
                 />
                 {group.label}
               </label>
@@ -92,8 +91,7 @@ export function EventPicker({ selected, onChange, disabled }: EventPickerProps) 
                       checked={selected.has(event.kind)}
                       disabled={disabled}
                       onChange={(e) => toggle([event.kind], e.target.checked)}
-                      className="size-4 rounded border-border text-accent focus:ring-accent"
-                    />
+                        />
                     <span>
                       {event.label}{' '}
                       <span className="font-mono text-2xs text-fg-muted">{event.kind}</span>

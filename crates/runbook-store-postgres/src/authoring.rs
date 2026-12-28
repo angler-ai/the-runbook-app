@@ -91,6 +91,32 @@ impl AuthoringFactory for PostgresAuthoring {
 }
 impl AuthoringStore for PostgresAuthoringCatalog {
     type Catalog = PostgresExecutionStore;
+    async fn slack_conflicts(
+        &self,
+        candidates: &[(RunbookId, Vec<runbook_spec::ir::SlackTrigger>)],
+    ) -> Result<Vec<(ProjectId, String)>, StoreError> {
+        self.store
+            .transaction(READ_COMMITTED, async |c| {
+                let mut conflicts = vec![];
+                for (id, triggers) in candidates {
+                    let routes = triggers
+                        .iter()
+                        .map(crate::schedules::SlackRoute::from)
+                        .collect::<Vec<_>>();
+                    conflicts.extend(
+                        crate::schedules::slack_users(
+                            c,
+                            &self.store.scope.org_id,
+                            Some(id),
+                            |route| routes.iter().any(|other| route.overlaps(other)),
+                        )
+                        .await?,
+                    );
+                }
+                Ok(conflicts)
+            })
+            .await
+    }
     fn catalog(&self) -> &Self::Catalog {
         &self.store
     }
@@ -382,6 +408,7 @@ impl AuthoringStore for PostgresAuthoringCatalog {
         let current=crate::publish::lock_runbook(c,&s.scope,&runbook_id).await?;
         if current.origin==RunbookOrigin::Git {return Err(StoreError::InvalidBatch("runbook.git_managed"));}
         if current.archived != archived {
+            if !archived {crate::schedules::check_restore(c,&s.scope,&runbook_id).await?;}
             let (kind,id)=actor.split_once(':').unwrap_or(("principal",&actor));
             crate::publish_proposals::audit(c,&s.scope,now,if archived {"runbook.archived"}else{"runbook.restored"},serde_json::json!({"actor":{"kind":kind,"id":id},"runbook_id":runbook_id,"old":{"archived":current.archived},"new":{"archived":archived}})).await?;
             c.execute("UPDATE runbook.runbook SET archived=$4, restored_at_ms=CASE WHEN $4 THEN restored_at_ms ELSE floor(extract(epoch FROM clock_timestamp())*1000)::bigint END

@@ -11,20 +11,21 @@ pub use capabilities::{Support, classify, validate_capabilities};
 
 pub mod schema;
 pub use schema::{
-    DataSchema, DataType, DefaultValue, parse_declarations, parse_schema, resolve_data,
+    DataSchema, DataType, DefaultValue, MetricSpec, parse_declarations, parse_schema, resolve_data,
     schema_json, validate_data,
 };
 
 pub mod expressions;
 
 mod normalize;
-pub use normalize::{MAX_WAIT_MS, derived_title, normalize};
+pub use normalize::{MAX_WAIT_MS, derived_title, normalize, parse_duration_millis};
 pub mod ir;
 
 mod budget;
 pub use budget::estimate_step_runs;
 
 mod scopes;
+pub use normalize::valid_slack_slug;
 pub use scopes::trigger_env;
 
 mod semantic;

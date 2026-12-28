@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { api, ApiError, type Schemas } from '../../api/client';
 import { Button } from '../../ui/primitives/button';
+import { fieldClasses, nativeSelectClasses } from '../../ui/primitives/input';
 import { actionId, runAction } from './actions';
 import { useInvalidateExecution } from './hooks';
 import type { NameOf } from '../../ui/execution/names';
@@ -10,10 +11,12 @@ export function Reassign({
   section,
   executionId,
   nameOf,
+  teamName,
 }: {
   section: Schemas['StepSection'];
   executionId: string;
   nameOf: NameOf;
+  teamName: NameOf;
 }) {
   const [to, setTo] = useState('');
   const [reason, setReason] = useState('');
@@ -40,11 +43,11 @@ export function Reassign({
   if (!route) return null;
   const code = move.error instanceof ApiError ? move.error.code : '';
   return (
-    <div className="grid gap-2 text-sm">
+    <div className="grid min-w-0 gap-2 py-2 text-sm wrap-anywhere">
       {route.history.map((r) => (
         <div key={r.revision} className="text-fg-muted">
-          {nameOf(r.by)} reassigned to{' '}
-          {r.to.kind === 'user' ? nameOf(r.to.reference) : r.to.reference}
+          {r.agent ? `Agent for ${nameOf(r.by)}` : nameOf(r.by)} reassigned to{' '}
+          {r.to.kind === 'user' ? nameOf(r.to.reference) : `team ${teamName(r.to.reference)}`}
           {r.reason ? ' · ' + r.reason : ''}
         </div>
       ))}
@@ -57,7 +60,7 @@ export function Reassign({
             <label>
               Assign to
               <select
-                className="block w-full rounded border p-2"
+                className={nativeSelectClasses}
                 value={to}
                 onChange={(e) => setTo(e.target.value)}
               >
@@ -72,7 +75,7 @@ export function Reassign({
             <label>
               Reason (optional)
               <input
-                className="block w-full rounded border p-2"
+                className={fieldClasses + ' h-11 sm:h-[34px]'}
                 value={reason}
                 maxLength={1000}
                 onChange={(e) => setReason(e.target.value)}

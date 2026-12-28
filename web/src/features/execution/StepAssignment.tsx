@@ -2,13 +2,16 @@
 // over an agent step. Renders nothing for other steps.
 import type { Schemas } from '../../api/client';
 import type { NameOf } from '../../ui/execution/names';
+import { strictAssigneeLabel } from './takeOver';
 
 export function StepAssignment({
   section,
   nameOf,
+  teamName = (ref) => ref,
 }: {
   section: Schemas['StepSection'];
   nameOf: NameOf;
+  teamName?: NameOf;
 }) {
   const taken = section.taken_over;
   const strict = section.assignee?.strict ? section.assignee : null;
@@ -26,8 +29,11 @@ export function StepAssignment({
       ) : null}
       {strict ? (
         <span>
-          Strict assignee: <span className="font-mono">{strict.to ?? 'unresolved'}</span> (only they
-          can claim it)
+          Strict assignee:{' '}
+          {strict.to || strict.recipients?.length
+            ? strictAssigneeLabel(section, { nameOf, teamName })
+            : 'unresolved'}{' '}
+          (only they can claim it)
           {strict.routing_error ? ` · no one can claim it (${strict.routing_error})` : null}
         </span>
       ) : null}

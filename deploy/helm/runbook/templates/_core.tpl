@@ -4,6 +4,12 @@
 - {name: RUNBOOK_LISTEN_ADDR, value: '0.0.0.0:8080'}
 - {name: RUNBOOK_ORIGIN, value: {{ $core.origin | quote }}}
 - {name: RUNBOOK_MIGRATE_ON_START, value: "false"}
+{{- if $core.enableV06Formats }}
+- {name: RUNBOOK_ENABLE_V06_FORMATS, value: "1"}
+{{- end }}
+{{- if $core.enableV07Formats }}
+- {name: RUNBOOK_ENABLE_V07_FORMATS, value: "1"}
+{{- end }}
 {{- with .Values.observability.otlp.endpoint }}
 - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ . | quote }}}
 {{- end }}

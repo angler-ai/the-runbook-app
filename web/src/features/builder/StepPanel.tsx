@@ -1582,6 +1582,8 @@ function KeyInput({
   );
 }
 
+const metricTypes = new Set(['integer', 'number', 'duration', 'boolean', 'enum']);
+
 /** Outputs, inputs and fields: a name, a type, required (and a default). */
 export function DeclarationsEditor({
   title,
@@ -1636,6 +1638,8 @@ export function DeclarationsEditor({
                       const type = e.target.value;
                       api.edit(() => {
                         let result = setIn(api.source, [...mapPath, name, 'type'], type);
+                        if (d.metric !== undefined && !metricTypes.has(type))
+                          result = deleteIn(result.text, [...mapPath, name, 'metric']);
                         const needsOptions = type === 'enum' || type === 'multi_enum';
                         if (needsOptions && !Array.isArray(d.options))
                           result = setIn(
@@ -1676,6 +1680,19 @@ export function DeclarationsEditor({
                     />
                     Required
                   </label>
+                  {mapPath.at(-1) === 'outputs' && metricTypes.has(type) ? (
+                    <label className="flex items-center gap-1.5 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(d.metric)}
+                        className="accent-[var(--color-accent)]"
+                        onChange={(e) =>
+                          write([...mapPath, name, 'metric'], e.target.checked ? true : undefined)
+                        }
+                      />
+                      Track as metric
+                    </label>
+                  ) : null}
                   {type === 'enum' || type === 'multi_enum' ? (
                     <span className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
                       <span className="shrink-0 text-fg-muted" aria-hidden="true">

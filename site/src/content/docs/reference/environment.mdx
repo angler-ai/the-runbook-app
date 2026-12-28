@@ -9,6 +9,11 @@ editUrl: false
 All configuration is environment; nothing is baked into the image. Copy
 `deploy/.env.example` to `deploy/.env` and fill it in.
 
+For [Slack agents](/agents/slack/), set `RUNBOOK_WEBHOOK_SECRET_KEY` to seal app credentials.
+After migrating and upgrading all servers, set `RUNBOOK_ENABLE_V07_FORMATS=1` on each server
+to publish Slack triggers and [run metrics](/concepts/run-metrics/). Leave it off while you
+may need to roll back to 0.6. Older servers cannot read the new snapshots.
+
 ## PostgreSQL (docker-compose.yml only)
 
 | Variable | Example | Description |
@@ -61,6 +66,13 @@ All configuration is environment; nothing is baked into the image. Copy
 | `RUNBOOK_USERCONTENT_ORIGIN` |  |  |
 | `RUNBOOK_USERCONTENT_HOST_PORT` | `8081` | Host port of the user-content listener (published on RUNBOOK_BIND_ADDRESS). |
 
+## New formats
+
+| Variable | Example | Description |
+| --- | --- | --- |
+| `RUNBOOK_ENABLE_V06_FORMATS` |  | Features the previous release cannot read. Set to 1 once every server runs the new release and you no longer need to roll back. V06: continue, reassign, comments, draft tests, primary approval options. V07: Slack triggers, run metrics, everyday actions for agents. |
+| `RUNBOOK_ENABLE_V07_FORMATS` |  | Features the previous release cannot read. Set to 1 once every server runs the new release and you no longer need to roll back. V06: continue, reassign, comments, draft tests, primary approval options. V07: Slack triggers, run metrics, everyday actions for agents. |
+
 ## Theme colours (UI-1)
 
 | Variable | Example | Description |
@@ -103,7 +115,6 @@ describes most of them.
 | `RUNBOOK_BLOB_STORE` | `crates/runbook-store-objects/src/config.rs` |
 | `RUNBOOK_BLOB_SWEEP_AGE_SECS` | `crates/runbook-store-objects/src/config.rs` |
 | `RUNBOOK_BLOB_SWEEP_INTERVAL_SECS` | `crates/runbook-store-objects/src/config.rs` |
-| `RUNBOOK_ENABLE_V06_FORMATS` | `crates/runbook-server/src/lib.rs` |
 | `RUNBOOK_FUNCTION_DEFAULT_NODE` | `crates/runbook-core/src/function_admission.rs` |
 | `RUNBOOK_FUNCTION_DEFAULT_PYTHON` | `crates/runbook-core/src/function_admission.rs` |
 | `RUNBOOK_FUNCTION_NODE24` | `crates/runbook-api/src/authoring/functions/validation.rs` |

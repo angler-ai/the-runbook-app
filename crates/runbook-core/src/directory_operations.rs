@@ -40,6 +40,15 @@ pub enum ReplayResult {
     KeyReused,
 }
 pub trait DirectoryOperations: DirectoryStore {
+    fn agent_creators(
+        &self,
+        _org: &OrganizationId,
+        _targets: &[String],
+    ) -> impl Future<
+        Output = Result<std::collections::BTreeMap<String, runbook_model::UserId>, DirectoryError>,
+    > {
+        async { Ok(Default::default()) }
+    }
     fn audit_page(
         &self,
         _org: &OrganizationId,

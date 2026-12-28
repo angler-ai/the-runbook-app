@@ -344,3 +344,24 @@ steps with `destructive: true` and approvals.
 - Never put secrets, tokens or personal data in a runbook.
 - In your summary, give the runbook, the saved draft revision, whether it was
   published (and the version), and every policy-relevant change.
+
+## Slack agent runbook
+
+1. Read `runbook docs read agents/slack` and `runbook docs read samples/slack-agent`
+   or use MCP `read_doc`. Confirm the project, allowed groups and channels,
+   app slug and two agent names. Never request tokens or signing secrets.
+2. Hand the app to an organization admin. They save any previous callback
+   addresses, create or update the app in Slack, install it, enter credentials
+   in **Organization settings → Slack apps**, verify both URLs and test the
+   connection. An operator enables 0.7.0 formats after the upgrade.
+3. Check the agents as described in `runner-setup.md`. Adapt the sample.
+   Use the app slug and agent names, not IDs. Set `follow_ups: false` unless
+   the person explicitly accepts all channel messages being sent to the app.
+   Enabling it requires the admin to update the app and subscriptions too.
+   Set `user_groups` to the agreed Slack group IDs. Omitting it allows all
+   eligible members. Keep the DM and mention guard, nonblank answer checks
+   and fixed reply destination. Never mark message text as a metric.
+4. Validate against the project, save a draft and show the audience, access
+   and cost choices. Publish only when asked. Have a person invite the app
+   and mention it with a harmless question. Check the resulting Slack request
+   run, triage choice and answer. Confirm one thread reply with the person.

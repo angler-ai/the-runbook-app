@@ -23,3 +23,31 @@ it('identifies the person and distinguishes their agent', () => {
   expect(sentence(event, (id) => id)).toBe('Dana changed Lee’s role from admin to member.');
   expect(sentence({ ...event, actor_kind: 'agent' }, (id) => id)).toContain('Dana’s agent');
 });
+
+it('names the Slack app and the changed settings', () => {
+  const event = {
+    id: '1',
+    at: '2026-12-26',
+    actor_kind: 'person',
+    actor_id: 'Dana',
+    target_kind: 'slack_app',
+    target_id: 'sla_1',
+    action: 'slack_app.updated',
+    new_value: 'follow-ups, credentials replaced',
+  };
+  expect(sentence(event, (id) => id)).toBe(
+    'Dana updated Slack app sla_1 (follow-ups, credentials replaced).',
+  );
+  expect(
+    sentence(
+      event,
+      (id) => id,
+      () => 'Operations help',
+    ),
+  ).toBe('Dana updated Slack app Operations help (follow-ups, credentials replaced).');
+  for (const verb of ['created', 'deleted']) {
+    expect(sentence({ ...event, action: 'slack_app.' + verb, new_value: null }, (id) => id)).toBe(
+      'Dana ' + verb + ' Slack app sla_1.',
+    );
+  }
+});

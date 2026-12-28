@@ -559,6 +559,12 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             ))
             .await?
         };
+        let candidates = match &decision {
+            ProposalDecision::Approve(p) => slack_candidate(&proposal.intent.runbook_id, &p.source)
+                .into_iter()
+                .collect(),
+            _ => vec![],
+        };
         let command = PublishCommand::Decide {
             id: id.clone(),
             digest,
@@ -572,9 +578,14 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 Some(replay),
                 AuthoringCommand::PublishReview(Box::new(command)),
             )
-            .await
-            .map_err(|e| publish_error(r, e))?;
-        decision_response(r, answer)
+            .await;
+        if matches!(
+            answer,
+            Err(StoreError::InvalidBatch("slack_trigger.overlap"))
+        ) {
+            return Err(slack_overlap(r, &store, &candidates, &record, &directory, now).await);
+        }
+        decision_response(r, answer.map_err(|e| publish_error(r, e))?)
     }
 
     #[allow(clippy::too_many_arguments)]

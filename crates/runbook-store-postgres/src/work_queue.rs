@@ -80,7 +80,13 @@ async fn due_items(
         .query(
             "SELECT b.body FROM runbook.execution_outbox b \
              JOIN runbook.execution_owner o USING (execution_id) \
-             WHERE o.org_id = $1 AND o.project_id = $2 AND NOT EXISTS(SELECT FROM runbook.draft_test dt WHERE dt.execution_id=o.execution_id AND dt.expires_at_ms<=extract(epoch FROM statement_timestamp())*1000)",
+             WHERE o.org_id = $1 AND o.project_id = $2
+             AND NOT EXISTS (
+               SELECT 1 FROM runbook.work_lease l
+               WHERE l.org_id=o.org_id AND l.project_id=o.project_id
+                 AND l.execution_id=b.execution_id AND l.kind='notification'
+                 AND l.work_key=b.event_id AND l.work_generation=0 AND l.acknowledged)
+             AND NOT EXISTS(SELECT FROM runbook.draft_test dt WHERE dt.execution_id=o.execution_id AND dt.expires_at_ms<=extract(epoch FROM statement_timestamp())*1000)",
             &[&scope.org_id.as_str(), &scope.project_id.as_str()],
         )
         .await

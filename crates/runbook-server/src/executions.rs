@@ -319,6 +319,13 @@ impl ExecutionBackend for PostgresExecutionBackend {
                 .await
                 .map_err(store_error)?;
         }
+        if state.created_by.starts_with("slack:") {
+            document.slack_feedback = self
+                .store(scope.clone())
+                .slack_feedback(execution)
+                .await
+                .map_err(store_error)?;
+        }
         document.continuation_enabled = crate::v06_formats_enabled().then_some(true);
         document.trace_project = crate::telemetry::project().map(str::to_owned);
         Ok(document)
@@ -435,6 +442,19 @@ impl ExecutionBackend for PostgresExecutionBackend {
             .await
             .map_err(start_error)?;
         initial_outcome(&store, scope, outcome).await
+    }
+    async fn metrics(
+        &self,
+        scope: &TenantScope,
+        book: &str,
+        query: run_metrics::MetricsQuery,
+    ) -> Result<serde_json::Value, Error> {
+        runbook_store_postgres::analytics::metrics::query(&self.config, scope, book, query)
+            .await
+            .map_err(|e| match e {
+                StoreError::InvalidBatch(code) => Error::new(400, code),
+                other => store_error(other),
+            })
     }
     async fn search(
         &self,

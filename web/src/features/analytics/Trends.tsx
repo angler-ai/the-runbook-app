@@ -4,7 +4,7 @@ import { statusLabel } from '../../ui/status/StatusPill';
 import { BarChart, type ChartRow } from '../../ui/charts/BarChart';
 import type { ChartSeries } from '../../ui/charts/ChartLegend';
 import type { Series } from './api';
-import type { Filters } from './filters';
+import { bucketDates, type Filters } from './filters';
 import { money, valueLabel } from './format';
 import { Export } from './Reports';
 
@@ -89,14 +89,9 @@ export function CostsTrend({ data, filters }: { data: Series; filters: Filters }
         ? names[i]!
         : names[i] + ' (' + key + ')',
   }));
-  const buckets = new Map<string, number[]>();
-  const cursor = new Date(filters.from);
-  if (monthly) cursor.setUTCDate(1);
-  while (cursor.getTime() <= Date.parse(filters.to)) {
-    buckets.set(cursor.toISOString().slice(0, 10), Array(ids.length).fill(0));
-    if (monthly) cursor.setUTCMonth(cursor.getUTCMonth() + 1);
-    else cursor.setUTCDate(cursor.getUTCDate() + 1);
-  }
+  const buckets = new Map<string, number[]>(
+    bucketDates(filters, monthly).map((date) => [date, Array(ids.length).fill(0)]),
+  );
   for (const point of data.points) {
     const values = buckets.get(monthly ? point.date.slice(0, 7) + '-01' : point.date);
     if (values) values[ids.indexOf(point.key)] = point.total_usd;

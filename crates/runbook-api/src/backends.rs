@@ -119,6 +119,13 @@ pub trait Backends: Clone {
         + UploadStore
         + ExecutionCredentialStore;
     type Webhooks: WebhookStore;
+    fn slack_org(
+        &self,
+        id: &str,
+    ) -> impl Future<Output = Result<Option<OrganizationId>, runbook_core::StoreError>>;
+    fn wake_slack(&self) {}
+    type SlackApps: runbook_core::slack_apps::SlackAppStore;
+    fn slack_apps(&self, org: &OrganizationId) -> Self::SlackApps;
     /// NOTIFY1: email preferences and the outbox.
     type Notify: runbook_core::notify::NotifyStore;
     /// D51: decode and re-encode images (a blocking pool natively).

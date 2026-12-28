@@ -105,3 +105,21 @@ test('every preset in the docs matches what its builder generates', async () => 
     expect(parseRequestPolicy(policy)).toEqual(policy);
   }
 });
+
+test('PagerDuty permits only bounded Events v2 actions and never omits the credential slot', () => {
+  const policy = requestPolicyPreset('pagerduty', {});
+  const route = policy.routes[0]!;
+  const render = (extra: object) => rendered(new RequestPolicies().prepare('pd', policy,
+    call('events.pagerduty.com', 'POST', '/v2/enqueue', { event_action: 'resolve', dedup_key: 'a',
+      summary: '', source: '', severity: 'info', links: [], details: [], ...extra })));
+  expect(render({})).toEqual({ event_action: 'resolve', dedup_key: 'a', routing_key: { $credential: true } });
+  for (const invalid of [{ routing_key: 'caller' }, { event_action: 'acknowledge' }, { dedup_key: 'é'.repeat(128) },
+    { severity: 'high' }, { details: Array(9).fill({ name: 'a', value: 'b' }) }])
+    expect(() => render(invalid)).toThrow('egress denied');
+  for (const omit_when of [
+    { parameter: 'summary', equals: 'resolve', fields: ['payload'] },
+    { parameter: 'event_action', equals: 'other', fields: ['payload'] },
+    { parameter: 'event_action', equals: 'resolve', fields: ['missing'] },
+    { parameter: 'event_action', equals: 'resolve', fields: ['routing_key'] },
+  ]) expect(() => parseRequestPolicy({ ...policy, routes: [{ ...route, omit_when }] })).toThrow();
+});

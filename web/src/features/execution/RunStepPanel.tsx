@@ -314,11 +314,13 @@ function RunDetails({
         exe={executionId}
         step={section.step_run_id}
         user={me?.user?.id}
+        agent={me?.credential.actor_kind === 'agent'}
       />
       <Reassign
         key={section.step_run_id}
         section={section}
         executionId={executionId}
+        teamName={names.teamName}
         nameOf={names.nameOf}
       />
       <StepActions

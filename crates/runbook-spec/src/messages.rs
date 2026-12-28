@@ -331,7 +331,7 @@ pub fn message_for(code: &str, path: &str) -> String {
         "spec.duplicate_trigger" => {
             if at_path {
                 format!(
-                    "Duplicate trigger ID at {path}: schedule and webhook trigger IDs are unique across both."
+                    "Duplicate trigger ID at {path}: trigger IDs must be unique across schedule, webhook and Slack triggers."
                 )
             } else {
                 "Duplicate trigger ID.".into()
@@ -480,6 +480,10 @@ pub fn message_for(code: &str, path: &str) -> String {
                 "Field is not valid for this step type.".into()
             }
         }
+        "spec.metric_type" => {
+            "Metrics require a number, integer, duration, boolean or enum step output.".into()
+        }
+        "spec.metric_secret" => "A secret output cannot be a metric.".into(),
         "spec.invalid_schema" => {
             if at_path {
                 format!("Schema declaration at {path} is invalid.")

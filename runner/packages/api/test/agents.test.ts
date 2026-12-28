@@ -1,3 +1,4 @@
+import { scheduler } from '../src/scheduler/service.ts';
 import type { UserAssertionClaims } from '@runbook/runner-shared/contracts/core';
 import { publicResources } from '../src/resources/public.ts';
 import { gatewayResources } from '../src/resources/gateway.ts';
@@ -404,4 +405,85 @@ it.skipIf(!hasTestDatabase)('all_projects_group_allows_a_project_created_after_t
   } finally {
     await db.drop();
   }
+});
+
+it.skipIf(!hasTestDatabase)('connection limits require admin, stay pinned and block older workers and gateways', async () => {
+  const db = await createTestDatabase();
+  try {
+    const pool = db.pool('api');
+    await db.admin().query(`INSERT INTO groups(group_id,name,projects) VALUES ('g','default','["p"]')`);
+    const handle = publicResources(pool, {
+      role: 'api', listen: { host: '', port: 0 }, urls: {}, inboundTokens: {}, outboundTokens: {},
+    }, async () => {});
+    const claims: UserAssertionClaims = {
+      aud: 'runner:install', iss: 'core', jti: 'test', iat: 0, exp: 60, org_id: 'org', user_id: 'human',
+      org_role: 'owner', principal: 'human', session_hash: 'browser', project_roles: { p: 'admin' },
+      scopes: ['runner:read', 'runner:admin'], htm: 'POST', htu: '', bh: '',
+    };
+    const target = '/runner/v1/projects/p/agents';
+    const limits = { requests: 200, response_bytes: 33554432 };
+    const create = (connection_limits: unknown) => handle({ method: 'POST', target, claims,
+      body: { name: 'reader', group_id: 'g', status: 'active', connection_limits } });
+    for (const bad of [{ ...limits, requests: 201 }, { ...limits, response_bytes: 33554433 },
+      { ...limits, requests: 0 }, { ...limits, extra: true }, { requests: 2 }])
+      await expect(create(bad)).rejects.toMatchObject({ status: 400 });
+    claims.project_roles.p = 'editor';
+    await expect(create(limits)).rejects.toMatchObject({ status: 403 });
+    claims.project_roles.p = 'admin';
+    const { id, version_id } = (await create(limits)).body as { id: string; version_id: string };
+    const patch = (body: object) => handle({ method: 'PATCH', target: target + '/' + id, claims, body });
+    await patch({ instructions: 'read' });
+    const get = () => handle({ method: 'GET', target: target + '/' + id, claims, body: undefined });
+    expect((await get()).body).toMatchObject({ config: { connection_limits: limits } });
+    await patch({ connection_limits: null });
+    expect((await get()).body).not.toHaveProperty('config.connection_limits');
+    const grant = { sub: 'step', project_id: 'p', agent_id: id, group_id: 'g', runner_id: 'r',
+      agent_version: version_id, network: null, connections: null, destructive: false, claim_id: 'claim', generation: 1 };
+    const routes = gatewayResources(pool, { verifyCapability: async () => grant } as unknown as Parameters<typeof gatewayResources>[1], 'org');
+    const request = (path: string, data: object = {}) => routes.find(r => r.path === '/internal/' + path)!.handle({
+      caller: path.startsWith('worker') ? 'worker' : 'gateway', runnerId: 'r', params: {}, body: { capability: 'test', ...data },
+    });
+    for (const path of ['worker/step', 'egress/policy'])
+      await expect(request(path)).rejects.toMatchObject({ status: 409, code: 'agent.connection_limits_unsupported' });
+    expect((await request('egress/policy', { connection_limits_version: 1 })).body).toMatchObject({ connectionLimits: limits });
+
+    const start = () => db.admin().query(`INSERT INTO slots(id, step_run_id, group_id, runner_id, project_id, agent_id,
+      agent_version_id, claim_id, claim_generation, expires_at) VALUES ($1,$5,'g','r','p',$2,$3,'claim',$4,now()+interval '1 minute')`,
+      [String(grant.generation), id, version_id, grant.generation, grant.sub]);
+    await start();
+    const charge = (cost: object) => request('egress/charge', cost);
+    const call = { connection: 'c', max_requests: 200 };
+    await Promise.all(Array.from({ length: 199 }, () => charge(call)));
+    await db.admin().query('UPDATE slots SET released_at=now()');
+    await expect(charge(call)).rejects.toMatchObject({ status: 403 });
+    grant.generation++;
+    await start();
+    const last = await Promise.allSettled([charge(call), charge(call)]);
+    expect(last.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    await expect(charge({ ...call, connection: 'd' })).rejects.toMatchObject({ status: 413 });
+    for (let i = 0; i < 32; i++) await charge({ response_bytes: 1048576 });
+    await expect(charge({ response_bytes: 1 })).rejects.toMatchObject({ status: 413 });
+    await db.admin().query('UPDATE slots SET released_at=now()');
+    grant.generation++;
+    grant.sub = 'another-step';
+    await start();
+    const once = { connection: 'once', max_requests: 1 };
+    await charge(once);
+    await expect(charge(once)).rejects.toMatchObject({ status: 413 });
+    await charge({ response_bytes: 1048576 });
+    for (let i = 0; i < 31; i++) await charge({ response_bytes: 1048576 });
+    await expect(charge(call)).rejects.toMatchObject({ status: 413 });
+    const sweep = scheduler({ db: db.pool('scheduler'), coreUrl: '', installId: '', token: '', orgId: 'org' }).sweep;
+    await db.admin().query(`UPDATE agent_connection_usage SET updated_at=now()-interval '8 days'`);
+    await sweep();
+    expect((await pool.query('SELECT step_run_id FROM agent_connection_usage')).rows)
+      .toEqual([{ step_run_id: 'another-step' }]);
+    await db.admin().query('UPDATE slots SET released_at=now()');
+    await db.admin().query(`INSERT INTO agent_connection_usage(project_id,agent_id,step_run_id,updated_at)
+      SELECT 'p','a',i::text,now()-interval '9 days' FROM generate_series(1,101) i`);
+    await sweep();
+    expect((await pool.query('SELECT COUNT(*)::int AS n FROM agent_connection_usage')).rows[0].n).toBe(2);
+    await sweep();
+    expect((await pool.query('SELECT * FROM agent_connection_usage')).rows).toHaveLength(0);
+  } finally { await db.drop(); }
 });

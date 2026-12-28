@@ -84,7 +84,7 @@ pub struct ProjectSlackRequest {
 /// `POST /v1/slack/interactions`: the hosts pass Slack's form body
 /// verbatim with its signature headers, so the API checks the signature
 /// over the exact bytes Slack signed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlackInteractionEnvelope {
     pub raw: String,
     pub timestamp: Option<String>,
@@ -113,6 +113,8 @@ pub struct TriggerStatus {
     pub slug: String,
     pub trigger_id: String,
     pub schedule: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slack: Option<bool>,
     pub cron: Option<String>,
     pub timezone: Option<String>,
     pub next_at_ms: Option<i64>,

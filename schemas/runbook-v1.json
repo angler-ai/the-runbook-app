@@ -67,6 +67,34 @@
         "vars": { "$ref": "#/$defs/dataMap" },
         "defaults": { "$ref": "#/$defs/defaults" },
         "skills": { "$ref": "#/$defs/skills" },
+        "triggers": {
+          "type": "object",
+          "properties": {
+            "schedule": { "type": "array" },
+            "webhook": { "type": "array" },
+            "slack": {
+              "type": "array", "maxItems": 16,
+              "items": {
+                "type": "object", "required": ["id", "app", "on", "reply"],
+                "properties": {
+                  "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$" },
+                  "app": { "type": "string", "maxLength": 63, "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+                  "on": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["mention", "direct_message"] } },
+                  "channels": { "oneOf": [{ "const": "any" }, { "type": "array", "minItems": 1, "maxItems": 256, "items": { "type": "string", "pattern": "^[A-Z0-9]{1,64}$" } }] },
+                  "user_groups": { "type": "array", "maxItems": 256, "items": { "type": "string", "pattern": "^[A-Z0-9]{1,64}$" } },
+                  "follow_ups": { "type": "boolean" },
+                  "inputs": { "$ref": "#/$defs/dataMap" },
+                  "reply": { "type": "string" },
+                  "working": { "type": "string" }
+                },
+                "if": { "properties": { "follow_ups": { "const": true } }, "required": ["follow_ups"] },
+                "then": { "properties": { "on": { "contains": { "const": "mention" } } } },
+                "patternProperties": { "^x-": {} }, "additionalProperties": false
+              }
+            }
+          },
+          "patternProperties": { "^x-": {} }, "additionalProperties": false
+        },
         "functions": {
           "description": "PostgreSQL only. Maps aliases to normalized project-relative Python or TypeScript paths.",
           "type": "object",
@@ -161,6 +189,34 @@
       },
       "patternProperties": { "^x-": true },
       "additionalProperties": false
+    },
+    "stepOutputs": {
+      "type": "object",
+      "patternProperties": { "^x-": true },
+      "additionalProperties": {
+        "allOf": [
+          { "$ref": "#/$defs/declarationCommon" },
+          { "$ref": "#/$defs/declarationTypes" }
+        ],
+        "properties": {
+          "metric": {
+            "oneOf": [
+              { "type": "boolean" },
+              {
+                "type": "object",
+                "properties": {
+                  "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+                  "unit": { "type": "string", "minLength": 1, "maxLength": 16 }
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "if": { "required": ["metric"], "properties": { "metric": { "not": { "const": false } } } },
+        "then": { "properties": { "type": { "enum": ["number", "integer", "duration", "boolean", "enum"] } } },
+        "unevaluatedProperties": false
+      }
     },
     "declarations": {
       "description": "Named ordinary declarations; x-* entries are opaque metadata, not declarations.",
@@ -367,7 +423,7 @@
         "skippable": { "type": "boolean" },
         "destructive": { "type": "boolean" },
         "allow_auto_decision": { "type": "boolean" },
-        "outputs": { "$ref": "#/$defs/declarations" },
+        "outputs": { "$ref": "#/$defs/stepOutputs" },
         "evidence": { "$ref": "#/$defs/evidence" },
         "agent": { "$ref": "#/$defs/agent" },
         "idempotency_key": { "$ref": "#/$defs/operationKey" },
@@ -408,7 +464,7 @@
         "environment": { "$ref": "#/$defs/functionSelectorName" },
         "idempotency_key": { "$ref": "#/$defs/operationKey" },
         "with": { "$ref": "#/$defs/dataMap" },
-        "outputs": { "$ref": "#/$defs/declarations" },
+        "outputs": { "$ref": "#/$defs/stepOutputs" },
         "connections": {
           "type": "array",
           "maxItems": 8,
@@ -565,7 +621,7 @@
         "runbook": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
         "version": { "$ref": "#/$defs/positiveU32" },
         "with": { "$ref": "#/$defs/dataMap" },
-        "outputs": { "$ref": "#/$defs/declarations" }
+        "outputs": { "$ref": "#/$defs/stepOutputs" }
       },
       "patternProperties": { "^x-": true },
       "additionalProperties": false

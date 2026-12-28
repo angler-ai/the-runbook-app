@@ -1,0 +1,100 @@
+---
+title: Run metrics
+description: Read step outputs across runs, inspect the values behind a chart and export daily or monthly results.
+sidebar:
+  order: 10
+---
+
+Open a runbook and choose **Metrics** to see how a step output changes across
+finished runs. For example, you can check whether a deployment is getting
+slower or how often a health check passes. You see values only from runs
+you can read.
+
+The [Slack agent](/agents/slack/) marks `triage.action` and
+`deep.verified` with `metric: true`. Compare quick answers with escalations,
+then check how often the second agent reported verifying its answer.
+Only escalated questions contribute to that second chart. Keep questions
+and answer text out of metrics.
+
+## Choose the runs to compare
+
+Start with the last 30 days or choose a date range. **Group by** switches
+between days and months. The dates and time zone beside the filters show
+where each day starts and ends.
+
+Choose a **Run status** to narrow the results. A failed run can still have
+values from steps that succeeded before the failure. To compare published
+versions, enter a version number and choose **Add version**. Repeat to
+include more versions or statuses. Remove a filter with its × button.
+The URL keeps your filter choices.
+
+## Read a chart
+
+If two charts have the same title, check the step ID and output name
+below it. A change in type or unit starts a separate chart.
+
+- **Numbers, integers and durations** show the average as a line. The shaded
+  area spans the minimum and maximum. **Latest** is the last individual
+  value in the selection. The chart and table show durations in time units.
+  For example, 72 seconds appears as `1m 12s`.
+- **Booleans** show the percentage of values that were true. The summary
+  counts every value equally. If one day has one true value and the next has
+  nine false values, the overall result is 10%.
+- **Enums** stack counts by option. With more than six options the chart
+  shows the five most common and groups the rest under **Other**.
+  The table and CSV keep each option separate.
+
+A gap means there were no values for that day or month. A measured zero
+appears as a value.
+
+## Inspect and export values
+
+Select a point or bar to see individual values, newest first. With a keyboard,
+Tab to the chart, use the left and right arrows, then press Enter. Follow a
+run ID to open the run. Metrics outlive the 30-day run detail, so older links
+can expire.
+
+Choose **Show data** for the table. Select a date to open its values, or
+choose **Export CSV** to download the chart totals and statistics for the
+filtered period. The CSV gives durations in milliseconds, so the same
+72 seconds appears as `72000` in a column marked `(ms)`.
+
+## Read metrics from the CLI or MCP
+
+Use the same project access and `executions:read` scope as listing runs.
+Pass the runbook slug or ID and an inclusive date range. Dates use UTC
+unless you set `--tz`. Choose `day` or `month` for the bucket.
+
+```sh
+runbook metrics summary deploy --project ops --from 2026-12-01 --to 2026-12-20 --bucket day --status succeeded --status failed --version 2 --version 3 --json
+```
+
+Repeat a filter to match any of its values. The example includes successful
+and failed runs from versions 2 and 3. You can also include `cancelled`.
+
+To inspect the runs behind a point, copy the metric’s `key` and the point’s
+`date` into `KEY` and `DATE`. Monthly points use the first day of the month.
+
+```sh
+runbook metrics values deploy --project ops --from 2026-12-01 --to 2026-12-20 --bucket day --status succeeded --status failed --version 2 --version 3 --key "$KEY" --date "$DATE" --json
+```
+
+The response includes up to 100 values, newest first. Pass the returned
+`next` string as `--before` with the same filters until `next` is null.
+
+For MCP, call `get_runbook_metrics` with `action` set to `summary` or
+`values`. Use the same argument names without the leading dashes, including
+`project` and `runbook`. Supply arrays for `status` and `version`. For
+`values`, include `key` and `date` and pass `next` as `before` to continue.
+
+## When a chart is empty
+
+Choose **Track as metric** on a step output in the builder or set
+`metric: true` on the [output declaration](/reference/keys/). Publish the
+version and run it. Earlier runs stay unchanged. Track only values you want
+to keep after run details expire. Secret outputs cannot be tracked.
+
+A successful step contributes its accepted result once, even after retries.
+Each loop or foreach item counts separately. Draft tests, copied results
+when continuing a failed run, skipped or failed steps and missing optional
+outputs contribute nothing.

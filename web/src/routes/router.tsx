@@ -46,7 +46,7 @@ import { validateAnalyticsSearch } from '../features/analytics/filters';
 import { auditSearch } from '../features/admin/OrganizationAudit';
 import { OrganizationAdminPage } from '../features/admin/OrganizationAdminPage';
 import { ProjectSettingsPage } from '../features/admin/ProjectSettingsPage';
-import type { NewRunbookSearch } from '../features/builder/templates';
+import { isSlackOptions, type NewRunbookSearch } from '../features/builder/templates';
 import { NotFound } from '../ui/pages';
 import { SkillsPage } from '../features/skills/SkillsPage';
 import { WebhooksPage } from '../features/webhooks/WebhooksPage';
@@ -260,6 +260,7 @@ const newRunbookRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: '/p/$project/runbooks/new',
   validateSearch: (search: Record<string, unknown>): NewRunbookSearch => ({
+    ...(isSlackOptions(search.slack) ? { slack: search.slack } : {}),
     ...(typeof search.template === 'string' ? { template: search.template } : {}),
     ...(typeof search.name === 'string' ? { name: search.name } : {}),
     ...(typeof search.id === 'string' ? { id: search.id } : {}),

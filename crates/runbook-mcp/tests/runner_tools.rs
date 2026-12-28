@@ -9,6 +9,9 @@ struct Runner {
 }
 
 impl Backend for Runner {
+    fn caller(&mut self) -> runbook_mcp::backend::Caller {
+        runbook_mcp::backend::Caller::Human
+    }
     fn call(&mut self, call: HttpCall) -> Result<HttpReply, BackendError> {
         self.calls.push(call);
         Ok(HttpReply {
@@ -546,6 +549,9 @@ fn negotiated_pin_reads_baseline_once_and_keeps_operation_key() {
     #[derive(Default)]
     struct Conditional(Vec<HttpCall>);
     impl Backend for Conditional {
+        fn caller(&mut self) -> runbook_mcp::backend::Caller {
+            runbook_mcp::backend::Caller::Human
+        }
         fn call(&mut self, call: HttpCall) -> Result<HttpReply, BackendError> {
             self.0.push(call);
             match self.0.len() {

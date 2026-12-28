@@ -350,6 +350,7 @@ impl<B: Backends> ActorBackend for StoreActorBackend<B> {
     }
     async fn execute(&self, invocation: ActorInvocation) -> Result<Value, ApiError> {
         let ActorInvocation {
+            v07_formats,
             target,
             principal,
             credential,
@@ -421,7 +422,12 @@ impl<B: Backends> ActorBackend for StoreActorBackend<B> {
             return Err(ApiError::new(403, "auth.forbidden"));
         }
         if matches!(&request, ActorRequest::Reassign(_)) {
-            if !matches!(&verified, Principal::Human { .. })
+            if runbook_core::credentials::everyday_actor(
+                &current,
+                &work.runtime.directory,
+                v07_formats,
+            )
+            .is_none()
                 || !current.scopes.contains(&Scope::ExecutionsRead)
             {
                 return Err(ApiError::new(403, "auth.forbidden"));

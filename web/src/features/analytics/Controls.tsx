@@ -37,7 +37,11 @@ export const labels = {
   start_kind: 'Started by',
 };
 export const selectClass = nativeSelectClasses;
-function DateControls({ filters, search, onChange }: ReportProps) {
+export function DateControls({
+  filters,
+  search,
+  onChange,
+}: Pick<ReportProps, 'search' | 'onChange'> & { filters: Pick<Filters, 'from' | 'to'> }) {
   const { from, to } = filters;
   const [custom, setCustom] = useState(Boolean(search.from));
   const [start, setStart] = useState(from);
@@ -192,17 +196,7 @@ export function Controls(props: ReportProps & { runner?: boolean }) {
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <DateControls key={search.range ?? search.from + ':' + search.to} {...props} />
       {(!search.view || search.view === 'overview' || search.view === 'costs') && (
-        <label className="flex w-fit items-center gap-2 whitespace-nowrap text-sm">
-          Group by
-          <select
-            className={selectClass}
-            value={search.bucket ?? 'day'}
-            onChange={(e) => onChange({ ...search, bucket: e.target.value as Bucket })}
-          >
-            <option value="day">Day</option>
-            <option value="month">Month</option>
-          </select>
-        </label>
+        <BucketControl search={search} onChange={onChange} />
       )}
       {(runner || search.view === 'costs') && (
         <SplitControl
@@ -298,6 +292,22 @@ export function SplitControl({
             {labels[key]}
           </option>
         ))}
+      </select>
+    </label>
+  );
+}
+
+export function BucketControl({ search, onChange }: Pick<ReportProps, 'search' | 'onChange'>) {
+  return (
+    <label className="flex w-fit items-center gap-2 whitespace-nowrap text-sm">
+      Group by
+      <select
+        className={selectClass}
+        value={search.bucket ?? 'day'}
+        onChange={(e) => onChange({ ...search, bucket: e.target.value as Bucket })}
+      >
+        <option value="day">Day</option>
+        <option value="month">Month</option>
       </select>
     </label>
   );

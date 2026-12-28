@@ -225,6 +225,11 @@ export class RequestPolicies {
       for (const [key, value] of Object.entries(fields)) assign(key, value, false);
       if (values.size !== Object.keys(parameters).length) deny();
       const rendered = policy.version === 1 ? renderV1(route.body, values) : renderV2(route.body, values);
+      const omit = route.omit_when;
+      if (omit && values.get(omit.parameter) === omit.equals) {
+        if (!jsonObject(rendered)) deny();
+        for (const field of omit.fields) delete rendered[field];
+      }
       for (const [path, limit] of Object.entries(route.ceilings ?? {})) {
         const value = pointer(rendered, path);
         if (!(typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) &&
@@ -241,10 +246,10 @@ export class RequestPolicies {
     }
 
     return {
-      route, body, rate: policy.max_requests_per_minute ?? 120, target: query.size ? `${path}?${query}` : path,
-      admit: () => {
+      route, body, maxRequests: policy.max_requests, rate: policy.max_requests_per_minute ?? 120, target: query.size ? `${path}?${query}` : path,
+      admit: (ceiling = 32) => {
         const next = (this.counts.get(connection) ?? 0) + 1;
-        if (next > policy.max_requests) deny();
+        if (next > Math.min(ceiling, policy.max_requests)) deny();
         this.counts.set(connection, next);
       },
       observe: (bytes: Buffer) => {

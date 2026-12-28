@@ -190,6 +190,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
             now_ms: now,
         };
         let replay = git_replay(r, path, params, &project, principal.clone())?;
+        let mut candidates = vec![];
         let command = match path {
             PUSH => {
                 let b: SyncRequest = parse(r, &r.body)?;
@@ -240,6 +241,9 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
                         function_planning.as_ref(),
                     )
                     .await?;
+                candidates.extend(plan.items.iter().filter_map(|item| {
+                    slack_candidate(&item.runbook_id, &item.publication.as_ref()?.source)
+                }));
                 GitProjectCommand::Submit {
                     submission,
                     plan: Some(Box::new(plan)),
@@ -255,7 +259,9 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
                 // A review staged while the flag was on can outlive a restart.
                 // An approved batch is immutable, so its reviewed sources are
                 // the same sources the revision-fenced decision will promote.
-                if !self.limits.v06_formats && decision.decision == GitReviewDecision::Approve {
+                if (!self.limits.v06_formats || !self.limits.v07_formats)
+                    && decision.decision == GitReviewDecision::Approve
+                {
                     let review = store
                         .git_review(&batch_id)
                         .await
@@ -356,7 +362,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
             }
             _ => return Err(error(r, 404, "resource.not_found")),
         };
-        match commit(
+        let result = commit(
             r,
             &store,
             context,
@@ -364,8 +370,30 @@ impl<D: DirectoryOperations, C: CredentialStore, F: GitSyncFactory> AuthoringSer
             command,
             function_planning.as_ref(),
         )
-        .await?
+        .await;
+        if let Err(e) = &result
+            && e.body["code"] == "slack_trigger.overlap"
         {
+            if path == DECISION {
+                let batch: GitBatchId = parse_id(r, &params["batch"])?;
+                if let Ok(review) = store.git_review(&batch).await {
+                    for item in review.items {
+                        if let Ok(body) = store.git_review_item(&batch, &item.slug).await
+                            && let Some(source) = body.proposed_source
+                        {
+                            let id = item.runbook_id.unwrap_or_else(|| {
+                                "rb_00000000000000000000000000"
+                                    .parse()
+                                    .expect("reserved id")
+                            });
+                            candidates.extend(slack_candidate(&id, &source));
+                        }
+                    }
+                }
+            }
+            return Err(slack_overlap(r, &store, &candidates, &record, &snapshot, now).await);
+        }
+        match result? {
             GitCommitResult::Committed(answer) => Ok(answer),
             GitCommitResult::PlanRequired => Err(error(r, 503, git_error::UNAVAILABLE)),
         }

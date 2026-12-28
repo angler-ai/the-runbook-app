@@ -14,6 +14,8 @@
 // canvas, and deleting a container with steps inside asks first.
 import { Redo2, Undo2, Plus } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '../../ui/primitives/dialog';
+import { Button } from '../../ui/primitives/button';
 import { RunbookGraph } from '../../ui/graph';
 import { EmptyState } from '../../ui/layout';
 import type { Outline, OutlineNode } from '../../ui/types';
@@ -131,6 +133,7 @@ export function BuilderView(props: BuilderViewProps) {
     setLastGood({ outline: read.model.outline, model: read.model });
 
   const [freshIds, setFreshIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [dragging, setDragging] = useState<string | null>(null);
   /** What the status region says; `seq` makes the same words twice a new announcement. */
   const [announcement, setAnnouncement] = useState<{ text: string; seq: number } | null>(null);
@@ -608,6 +611,24 @@ export function BuilderView(props: BuilderViewProps) {
                 Add step
               </PaletteButton>
             ) : null}
+            {api && (
+              <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
+                <DialogTrigger asChild>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="md:hidden"
+                    aria-label="Runbook settings"
+                  >
+                    Settings
+                  </Button>
+                </DialogTrigger>
+                <DialogContent className="p-0" aria-describedby={undefined}>
+                  <DialogTitle className="sr-only">Runbook settings</DialogTitle>
+                  <SettingsPanel compact />
+                </DialogContent>
+              </Dialog>
+            )}
             <details className="relative ml-auto text-xs">
               <summary className="cursor-pointer rounded-sm text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-focus">
                 Keyboard
@@ -646,7 +667,7 @@ export function BuilderView(props: BuilderViewProps) {
                   renderDetails: (node: OutlineNode, close: () => void) => (
                     <StepPanel node={node} onClose={close} />
                   ),
-                  idlePanel: <SettingsPanel />,
+                  idlePanel: settingsOpen ? null : <SettingsPanel />,
                 }
               : {})}
           />

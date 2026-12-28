@@ -52,6 +52,7 @@ impl runbook_core::slack::SlackTransport for SlackHttp {
         body: Option<&serde_json::Value>,
     ) -> Result<serde_json::Value, String> {
         let url = format!("https://slack.com/api/{method}");
+        let method_is_auth_test = method == "auth.test";
         let token = token.to_owned();
         let query: Vec<(String, String)> = query
             .iter()
@@ -74,13 +75,32 @@ impl runbook_core::slack::SlackTransport for SlackHttp {
                     .send_string(&body.to_string()),
                 None => request.call(),
             }
-            .map_err(failure)?;
+            .map_err(|e| match e {
+                ureq::Error::Status(429, r) => format!(
+                    "slack_429:{}",
+                    r.header("Retry-After")
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(1)
+                ),
+                other => failure(other),
+            })?;
+            let granted = reply.header("x-oauth-scopes").map(str::to_owned);
             let text = reply
                 .into_string()
                 .map_err(|_| "slack_invalid_reply".to_owned())?;
-            let value: serde_json::Value =
+            let mut value: serde_json::Value =
                 serde_json::from_str(&text).map_err(|_| "slack_invalid_reply".to_owned())?;
             if value["ok"] == serde_json::json!(true) {
+                if method_is_auth_test {
+                    value["granted_scopes"] = serde_json::json!(
+                        granted
+                            .as_deref()
+                            .unwrap_or_default()
+                            .split(',')
+                            .map(str::trim)
+                            .collect::<Vec<_>>()
+                    );
+                }
                 Ok(value)
             } else {
                 Err(format!(

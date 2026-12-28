@@ -34,7 +34,7 @@ function obj(value: unknown): Raw {
 
 const DURATION_HINT = 'A duration such as 30m, 6h or 1d.';
 
-export function SettingsPanel() {
+export function SettingsPanel({ compact = false }: { compact?: boolean }) {
   const api = useBuilder();
   const headingId = useId();
   const { metadata, spec } = api.model.raw;
@@ -65,7 +65,11 @@ export function SettingsPanel() {
     <aside
       aria-labelledby={headingId}
       data-slot="settings-panel"
-      className="absolute inset-y-0 right-0 z-10 hidden h-full w-full flex-col overflow-hidden border-l border-border bg-surface text-fg sm:w-[400px] md:static md:z-auto md:flex"
+      className={
+        compact
+          ? 'flex max-h-[calc(100dvh-2.25rem)] min-w-0 flex-col'
+          : 'hidden h-full w-[400px] flex-col overflow-hidden border-l border-border bg-surface text-fg md:flex'
+      }
     >
       <header className="flex items-start gap-2 border-b border-border px-4 py-3">
         <Settings2 className="mt-0.5 size-4 shrink-0 text-fg-muted" aria-hidden="true" />
@@ -78,7 +82,7 @@ export function SettingsPanel() {
           >
             Runbook settings
           </h2>
-          <p className="text-xs text-fg-muted">Select a step to edit it.</p>
+          {!compact && <p className="text-xs text-fg-muted">Select a step to edit it.</p>}
         </div>
       </header>
       <div className="grid flex-1 content-start gap-4 overflow-y-auto px-4 py-3">

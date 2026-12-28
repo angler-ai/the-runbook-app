@@ -182,7 +182,7 @@ nested and `finally` steps.
 Fix: rename one of them.
 
 ## spec.duplicate_trigger
-Two triggers share an ID; IDs are unique across `schedule` and `webhook`.
+Trigger IDs must be unique across `schedule`, `webhook` and `slack`.
 
 Fix: rename one of them.
 
@@ -261,6 +261,18 @@ something other than a `list`, `properties` on something other than an
 
 Fix: compare with the declaration examples in the
 [key reference](/reference/keys/#declarations).
+
+## spec.metric_type
+This output has a type that cannot be tracked.
+
+Fix: mark only a top-level `number`, `integer`, `duration`, `boolean` or
+`enum` step output.
+
+## spec.metric_secret
+An output name, option or label looks like a credential.
+
+Fix: remove `metric` from this output. Track a separate, non-sensitive
+measurement.
 
 ## spec.invalid_pattern
 A `pattern` isn't a valid regular expression in the supported dialect,

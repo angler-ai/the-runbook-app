@@ -100,6 +100,10 @@ function setupHandlers(me = meOwner) {
     http.get('*/v1/orgs', () =>
       HttpResponse.json({ items: [{ id: 'org_1', title: 'Acme Corp' }], next_cursor: null }),
     ),
+    http.get('*/v1/meta', () => HttpResponse.json({ capabilities: { v07_formats: true } })),
+    http.get('*/v1/orgs/:org/agent-actions', () =>
+      HttpResponse.json({ agent_everyday_actions: false }),
+    ),
     http.get('*/v1/orgs/:org/projects', () =>
       HttpResponse.json({
         items: [{ id: 'prj_1', org_id: 'org_1', slug: 'prod', title: 'Production' }],
@@ -503,12 +507,16 @@ describe('OrganizationAdminPage MFA (J-3)', () => {
     await waitFor(() => expect(resets).toEqual(['usr_dev 1']));
   });
 
-  it('shows the Security tab to owners only', async () => {
+  it('shows everyday actions read-only to admins while keeping MFA policy private', async () => {
     tokenStore.set('trb_pat_admin');
     setupHandlers({ ...meOwner, org: { ...meOwner.org, role: 'admin' } });
     renderPage();
     expect(await screen.findByRole('tab', { name: /members/i })).toBeInTheDocument();
-    expect(screen.queryByRole('tab', { name: /security/i })).toBeNull();
+    await userEvent.click(screen.getByRole('tab', { name: 'Security' }));
+    expect(
+      await screen.findByRole('switch', { name: 'Everyday actions for agents' }),
+    ).toBeDisabled();
+    expect(screen.queryByText('Multi-factor sign-in')).toBeNull();
     expect(screen.queryByRole('button', { name: /reset mfa/i })).toBeNull();
   });
 });
@@ -705,6 +713,90 @@ describe('OrganizationAdminPage runners (Task 16c)', () => {
     await screen.findByRole('heading', { name: 'Set up a runner' });
     expect(screen.queryByRole('tab', { name: /runners/i })).toBeNull();
   });
+});
+
+it('lets only a browser owner enable and disable everyday actions with confirmed server state', async () => {
+  sessionStore.setCookieSession();
+  setupHandlers({ ...meOwner, credential: { ...meOwner.credential, kind: 'session' } });
+  const writes: unknown[] = [];
+  server.use(
+    http.get('*/v1/orgs/:org/security', () => HttpResponse.json({ mfa_policy: 'off' })),
+    http.get('*/v1/orgs/:org/git-publish-policy', () =>
+      HttpResponse.json({ mode: 'required', revision: 0 }),
+    ),
+    http.put('*/v1/orgs/org_1/agent-actions', async ({ request }) => {
+      const value = await request.json();
+      writes.push(value);
+      return HttpResponse.json(value);
+    }),
+  );
+  renderPage();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('tab', { name: 'Security' }));
+  const control = await screen.findByRole('switch', { name: 'Everyday actions for agents' });
+  expect(control).not.toBeChecked();
+  await user.click(control);
+  await waitFor(() => expect(control).toBeChecked());
+  await user.click(control);
+  await waitFor(() => expect(control).not.toBeChecked());
+  expect(writes).toEqual([{ agent_everyday_actions: true }, { agent_everyday_actions: false }]);
+});
+
+it('keeps the previous setting when MFA verification is still needed', async () => {
+  sessionStore.setCookieSession();
+  setupHandlers({ ...meOwner, credential: { ...meOwner.credential, kind: 'session' } });
+  server.use(
+    http.get('*/v1/orgs/:org/security', () => HttpResponse.json({ mfa_policy: 'off' })),
+    http.get('*/v1/orgs/:org/git-publish-policy', () =>
+      HttpResponse.json({ mode: 'required', revision: 0 }),
+    ),
+    http.put('*/v1/orgs/org_1/agent-actions', () =>
+      HttpResponse.json(
+        { code: 'auth.mfa_step_up', status: 403, fresh_minutes: 15 },
+        { status: 403, headers: { 'Content-Type': 'application/problem+json' } },
+      ),
+    ),
+  );
+  renderPage();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('tab', { name: 'Security' }));
+  const control = await screen.findByRole('switch', { name: 'Everyday actions for agents' });
+  await user.click(control);
+  expect(await screen.findByText(/Confirm it is you with a second factor/)).toBeVisible();
+  expect(control).not.toBeChecked();
+});
+
+it('labels a project created by a sponsored agent', async () => {
+  tokenStore.set('trb_pat_owner');
+  setupHandlers();
+  server.use(
+    http.get('*/v1/orgs/:org/projects', () =>
+      HttpResponse.json({
+        items: [
+          {
+            id: 'prj_1',
+            org_id: 'org_1',
+            slug: 'prod',
+            title: 'Production',
+            agent_sponsor: 'usr_admin',
+          },
+        ],
+        next_cursor: null,
+      }),
+    ),
+  );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <OrgProvider>
+        <TestRouter>
+          <OrganizationAdminPage />
+        </TestRouter>
+      </OrgProvider>
+    </QueryClientProvider>,
+  );
+  await userEvent.click(await screen.findByRole('tab', { name: /projects/i }));
+  expect(await screen.findByText('Created by an agent for Admin Alice')).toBeVisible();
 });
 
 it('lets a browser-session owner change Git approval with the policy ETag', async () => {
@@ -950,4 +1042,20 @@ it('moves open steps separately and keeps claims linked during offboarding', asy
     within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Reassign' }),
   );
   await waitFor(() => expect(calls.map((c) => c.id)).toEqual(['sr1', 'sr2', 'sr2']));
+});
+
+it('disables agent actions until the server supports 0.7.0 formats', async () => {
+  sessionStore.setCookieSession();
+  setupHandlers({ ...meOwner, credential: { ...meOwner.credential, kind: 'session' } });
+  server.use(
+    http.get('*/v1/meta', () => HttpResponse.json({ capabilities: {} })),
+    http.get('*/v1/orgs/:org/security', () => HttpResponse.json({ mfa_policy: 'off' })),
+    http.get('*/v1/orgs/:org/git-publish-policy', () =>
+      HttpResponse.json({ mode: 'required', revision: 0 }),
+    ),
+  );
+  renderPage();
+  await userEvent.setup().click(await screen.findByRole('tab', { name: 'Security' }));
+  expect(await screen.findByRole('switch', { name: 'Everyday actions for agents' })).toBeDisabled();
+  expect(await screen.findByText(/0.7.0 formats/)).toBeVisible();
 });

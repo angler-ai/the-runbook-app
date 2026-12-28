@@ -167,8 +167,9 @@ function renderMcp(mcp) {
   const lines = [
     frontmatter('MCP reference', 'Every tool, resource and prompt of the Runbook MCP server, generated from its definitions.'),
     banner('the MCP server\'s definitions (crates/runbook-mcp)'),
-    'The same tools, resources and prompts are served locally over stdio',
-    '(`runbook mcp serve`) and remotely at `/mcp` with OAuth sign-in.',
+    'This reference includes every tool and handoff. Check `tools/list` for the',
+    'current credential. OAuth and agent tokens see a smaller set than a personal',
+    'login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls/).',
     '',
     '## Tools',
     '',
@@ -284,6 +285,11 @@ function renderEnv() {
     'All configuration is environment; nothing is baked into the image. Copy',
     '`deploy/.env.example` to `deploy/.env` and fill it in.',
     '',
+    'For [Slack agents](/agents/slack/), set `RUNBOOK_WEBHOOK_SECRET_KEY` to seal app credentials.',
+    'After migrating and upgrading all servers, set `RUNBOOK_ENABLE_V07_FORMATS=1` on each server',
+    'to publish Slack triggers and [run metrics](/concepts/run-metrics/). Leave it off while you',
+    'may need to roll back to 0.6. Older servers cannot read the new snapshots.',
+    '',
   ];
   for (const s of sections) {
     lines.push(`## ${esc(s.title)}`, '', '| Variable | Example | Description |', '| --- | --- | --- |');
@@ -338,6 +344,11 @@ function renderSample(file) {
     banner(rel),
     `${esc(description)}`,
     '',
+    ...(id === 'slack-agent' ? [
+      'Follow the [Slack setup guide](/agents/slack/) before publishing. Replace the app slug and',
+      'both agent names. This sample enables follow-ups. Set `follow_ups: false` for mentions and direct messages only.',
+      '',
+    ] : []),
     `Source: ${code(rel)}. CI checks it with \`runbook spec validate\`; teams,`,
     'people, skills and called runbooks it names resolve against your server',
     'when you publish it.',

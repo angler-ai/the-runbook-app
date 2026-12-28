@@ -291,7 +291,14 @@ select:not([multiple]):not([size]) {
   }
 }
 
-/* Native form checkboxes follow the same surface and border as text inputs. */
+/* Controls use a soft edge; people who ask for more contrast get the strong one. */
+@media (prefers-contrast: more) {
+  :root:root:root {
+    --rb-color-edge: var(--rb-color-border-input);
+  }
+}
+
+/* Native form checkboxes keep a strong border so an empty box stays visible. */
 @layer base {
   input[type='radio'] {
     accent-color: var(--color-accent);

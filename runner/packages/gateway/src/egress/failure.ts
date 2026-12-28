@@ -2,6 +2,7 @@
 // function (the SDK's JSON reply) and the transcript see it. Each reason has
 // a fixed message: nothing from the upstream, the request or a credential is
 // ever included, since substituted secrets can appear in upstream errors.
+import type { ConnectionLimits } from '@runbook/runner-shared/contracts/internal';
 import { HttpError } from '@runbook/runner-shared/http';
 
 export type EgressFailureReason =
@@ -30,6 +31,13 @@ const FAILURES: Record<EgressFailureReason, { status: number; code: EgressSdkCod
   limit_exceeded: { status: 413, code: 'limit_exceeded', message: 'Runbook egress limit exceeded (request size, call count, transfer or concurrency)' },
   gateway_error: { status: 502, code: 'transport', message: 'Runbook egress failed: the gateway could not complete the request' },
 };
+
+export class ConnectionLimitExceeded extends HttpError {
+  constructor(limits: ConnectionLimits) {
+    super(413, 'egress.connection_limit',
+      `Managed connection limit exceeded (${limits.requests} requests, ${limits.response_bytes} response bytes)`);
+  }
+}
 
 export class EgressFailure extends HttpError {
   readonly reason: EgressFailureReason;
@@ -62,6 +70,7 @@ export function describeEgressFailure(error: unknown): DescribedFailure {
   const described = (reason: EgressFailureReason, overrides: Partial<DescribedFailure> = {}) => ({ reason, ...FAILURES[reason], ...overrides });
   if (error instanceof EgressFailure) return described(error.reason);
   if (error instanceof HttpError) {
+    if (error instanceof ConnectionLimitExceeded) return described('limit_exceeded', { message: error.message });
     if (error.code === 'egress.dns_failed') return described('dns_failure');
     if (error.code === 'egress.draft_write_denied') return described('policy_denied', { message: error.message });
     if (error.status === 413 || error.status === 429) return described('limit_exceeded', { status: error.status });

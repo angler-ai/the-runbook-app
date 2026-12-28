@@ -100,6 +100,7 @@ pub fn router_config(server: &crate::config::ServerConfig) -> runbook_api::route
         },
         authoring: runbook_api::authoring::AuthoringLimits {
             v06_formats: crate::v06_formats_enabled(),
+            v07_formats: std::env::var("RUNBOOK_ENABLE_V07_FORMATS").as_deref() == Ok("1"),
             ..server.authoring.clone()
         },
         uploads: server.uploads.settings(&server.origin),
@@ -198,6 +199,20 @@ impl Backends for PostgresBackends {
     }
     fn execution(&self, scope: TenantScope) -> PostgresExecutionStore {
         PostgresExecutionStore::new(self.config.clone(), scope).with_objects(self.objects.clone())
+    }
+    async fn slack_org(
+        &self,
+        id: &str,
+    ) -> Result<Option<runbook_model::OrganizationId>, runbook_core::StoreError> {
+        PostgresExecutionStore::slack_org(&self.config, id).await
+    }
+    fn wake_slack(&self) {
+        crate::slack_replies::WAKE.notify_one();
+        crate::slack_starts::WAKE.notify_one()
+    }
+    type SlackApps = PostgresExecutionStore;
+    fn slack_apps(&self, org: &runbook_model::OrganizationId) -> Self::SlackApps {
+        runbook_api::backends::org_store(self, org)
     }
     fn webhooks(&self) -> PostgresWebhooks {
         PostgresWebhooks::new(self.config.clone())

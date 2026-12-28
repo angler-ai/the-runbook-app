@@ -318,3 +318,78 @@ fn copied_results_are_annotations_and_never_work_or_cost() {
     let md = runbook_core::execution_document::render_markdown(&trace.state, &doc);
     assert!(md.contains(&format!("From run {}", support::CHILD)));
 }
+
+#[test]
+fn metrics_are_accepted_values_of_finished_production_runs() {
+    let mut failed = support::succeeded("a");
+    if let support::Input::Report { status, .. } = &mut failed {
+        *status = runbook_model::ReportStatus::Failed;
+    }
+    let mut done = support::succeeded("a");
+    if let support::Input::Report { outputs, .. } = &mut done {
+        *outputs=serde_json::from_value(serde_json::json!({"ms":"2s","size":-7,"big":9007199254740993_u64,"flag":false,"untracked":4,"choice":"b"})).unwrap();
+    }
+    let trace = support::run_case(
+        "spec: {steps: [{id: a, title: A, retry: {max_attempts: 3}, outputs: {ms: {type: duration, metric: true}, size: {type: integer, metric: true}, big: {type: integer, metric: true}, flag: {type: boolean, metric: true}, choice: {type: enum, options: [a,b], metric: true}, untracked: {type: integer}, missing: {type: number, metric: true}}}]}",
+        &[failed, done],
+    );
+    let mut s = trace.replay();
+    let collect = |s: &ExecutionState| run_facts(scope(), s, &trace.events).unwrap().metrics;
+    let metrics = collect(&s);
+    assert_eq!(metrics.len(), 4);
+    assert_eq!(
+        metrics
+            .iter()
+            .find(|m| m.definition.output == "ms")
+            .unwrap()
+            .value,
+        2000
+    );
+    assert_eq!(
+        metrics
+            .iter()
+            .find(|m| m.definition.output == "size")
+            .unwrap()
+            .value,
+        -7
+    );
+    let mut draft = scope();
+    draft.version = None;
+    assert!(run_facts(draft, &s, &[]).unwrap().metrics.is_empty());
+    s.status = ExecutionStatus::Running;
+    assert!(collect(&s).is_empty());
+    s.status = ExecutionStatus::Failed;
+    s.steps[0].status = runbook_model::StepStatus::Failed;
+    assert!(collect(&s).is_empty());
+    s.steps[0].status = runbook_model::StepStatus::Succeeded;
+    s.steps[0].copied_from = Some(runbook_engine::CopySource {
+        execution_id: s.id.clone(),
+        step_run_id: s.steps[0].id.clone().unwrap(),
+        revision: 1,
+        child: None,
+    });
+    assert!(collect(&s).is_empty());
+}
+
+#[test]
+fn foreach_metrics_keep_distinct_step_runs() {
+    let mut directory = runbook_spec::CompileContext::default();
+    directory.users.insert(
+        "alice".into(),
+        "usr_00000000000000000000000001".parse().unwrap(),
+    );
+    let source = SOURCE.replace(
+        "title: 'Error rate",
+        "outputs: {sample: {type: number, metric: true}}, title: 'Error rate",
+    );
+    let mut s = support::run_document(&source, &[], directory).state;
+    s.status = ExecutionStatus::Cancelled;
+    for step in s.steps.iter_mut().filter(|s| s.node_id == "error_rate") {
+        step.status = runbook_model::StepStatus::Succeeded;
+        step.finished_at_ms = Some(1);
+        step.outputs.insert("sample".into(), 1.into());
+    }
+    let metrics = run_facts(scope(), &s, &[]).unwrap().metrics;
+    assert_eq!(metrics.len(), 2);
+    assert_ne!(metrics[0].step_run_id, metrics[1].step_run_id);
+}

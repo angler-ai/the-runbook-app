@@ -62,11 +62,22 @@ export function CommentText({ body, names }: { body: string; names: Map<string, 
   );
 }
 
-export function Comments({ exe, step, user }: { exe: string; step?: string; user?: string }) {
+export function Comments({
+  exe,
+  step,
+  user,
+  agent = false,
+}: {
+  exe: string;
+  step?: string;
+  user?: string;
+  agent?: boolean;
+}) {
   const client = useQueryClient();
   const [text, setText] = useState('');
   const [editing, setEditing] = useState<Row>();
-  const queryKey = ['discussion', exe, user];
+  const queryKey = ['discussion', exe, user, ...(agent ? ['agent'] : [])];
+  const mine = (row: Row) => row.author === user && Boolean(row.agent) === agent;
   const query = useInfiniteQuery({
     queryKey: [...queryKey, step],
     initialPageParam: undefined as string | undefined,
@@ -134,14 +145,16 @@ export function Comments({ exe, step, user }: { exe: string; step?: string; user
             className="grid min-w-0 gap-1 border-b border-border pb-3 last:border-0 last:pb-0"
           >
             <div className="text-fg-muted">
-              {names.get(row.author) || 'Former member'} ·{' '}
-              {new Date(row.created_at_ms).toLocaleString()}{' '}
+              {row.agent
+                ? `Agent for ${names.has(row.author) ? labelFor(row.author) : row.author}`
+                : labelFor(row.author)}{' '}
+              · {new Date(row.created_at_ms).toLocaleString()}{' '}
               {row.edited_at_ms ? ' · Edited ' + new Date(row.edited_at_ms).toLocaleString() : ''}
             </div>
             <CommentText body={row.content.body} names={names} />
             {page.can_post && (
               <div className="flex gap-3">
-                {row.author === user && (
+                {mine(row) && (
                   <button
                     type="button"
                     disabled={save.isPending}
@@ -163,7 +176,7 @@ export function Comments({ exe, step, user }: { exe: string; step?: string; user
                     Edit
                   </button>
                 )}
-                {(row.author === user || page.can_moderate) && (
+                {(mine(row) || page.can_moderate) && (
                   <button
                     type="button"
                     disabled={save.isPending}

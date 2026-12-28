@@ -29,6 +29,9 @@ mod me_tasks;
 mod memory_entries;
 mod notify;
 mod schedules;
+mod slack_apps;
+pub mod slack_events;
+pub mod slack_replies;
 pub use notify::PostgresNotify;
 mod migrate;
 mod pool;
@@ -90,6 +93,9 @@ impl From<tokio_postgres::Error> for Error {
 /// Each connection owns its I/O task. Dropping it closes any open transaction.
 /// Runtime sessions will own independent connections; no process lock serializes writes.
 pub struct PostgresStore {
+    // Only standalone migrators need an independent observer. A pooled
+    // connection must not retain a reference to its own pool.
+    observer: Option<DatabaseConfig>,
     client: Client,
     connection: JoinHandle<()>,
     /// UPD1: from [`DatabaseConfig::allow_newer_schema`].
@@ -97,7 +103,9 @@ pub struct PostgresStore {
 }
 impl PostgresStore {
     pub async fn connect(config: &DatabaseConfig) -> Result<Self, Error> {
-        Self::connect_tls(config, config.tls().connector()?).await
+        let mut store = Self::connect_tls(config, config.tls().connector()?).await?;
+        store.observer = Some(config.clone());
+        Ok(store)
     }
     pub(crate) async fn connect_tls(
         config: &DatabaseConfig,
@@ -119,6 +127,7 @@ impl PostgresStore {
                 Error("postgres.connection_failed")
             })?;
         let store = Self {
+            observer: None,
             client,
             connection: tokio::spawn(async move {
                 let _ = connection.await;
@@ -153,7 +162,12 @@ impl PostgresStore {
     /// [`SCHEMA_VERSION`], or a newer release's when the config allows it
     /// (UPD1; refused with `postgres.schema_newer_than_code` otherwise).
     pub async fn migrate(&mut self) -> Result<u32, Error> {
-        migrate::run(&mut self.client, self.allow_newer_schema).await
+        migrate::run(
+            &mut self.client,
+            self.allow_newer_schema,
+            self.observer.as_ref(),
+        )
+        .await
     }
 
     /// Check that the database is at this code's schema without changing

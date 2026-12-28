@@ -121,3 +121,13 @@ values, issues bootstrap and join tokens, and sets vault identity.
    environment uses one. The default cloud sandbox needs no key.
 6. Agent: run `runbook runner doctor --json`, then run one cheap test
    step and check the transcript and cost.
+
+## Agents for Slack questions
+
+Follow the first-agent steps twice in the same project. Use a low-cost
+profile for triage and quick answers, then a stronger one for research.
+Only use read-only tools, hosts and credentials. Confirm that everyone in
+the destination channel may see the returned data. Leave the Slack token
+with the server. A project admin creates or approves the agents in the
+browser and activates both. Use their names in the Slack runbook described
+in `authoring.md`.

@@ -62,7 +62,7 @@ export function startedBy(header: ExecutionView, names: DirectoryNames): string 
     case 'person':
       return actor.label;
     case 'agent':
-      return `Agent ${actor.label}`;
+      return header.created_by.startsWith('agent:usr_') ? actor.label : `Agent ${actor.label}`;
     case 'service':
       return 'Service token (API, CLI or webhook)';
     case 'run':

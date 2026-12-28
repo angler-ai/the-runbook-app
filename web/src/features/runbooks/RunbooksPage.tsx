@@ -23,6 +23,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from '../../ui/primitives/dropdown-menu';
+import { Input } from '../../ui/primitives/input';
 import {
   Select,
   SelectContent,
@@ -274,14 +275,14 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
                 className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-fg-muted"
                 aria-hidden="true"
               />
-              <input
+              <Input
                 ref={searchRef}
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 aria-label="Search runbooks"
                 placeholder="Search title, slug, description or tag"
-                className="h-11 w-full rounded-md border border-border-input bg-surface pr-10 pl-9 text-sm text-fg placeholder:text-fg-muted sm:h-[34px]"
+                className="pr-10 pl-9"
               />
               <kbd
                 aria-hidden="true"
@@ -294,10 +295,10 @@ export function RunbooksPage({ projectRef }: { projectRef: string }) {
               <DropdownMenu>
                 <DropdownMenuTrigger
                   className={cn(
-                    'inline-flex h-11 items-center gap-2 rounded-md border px-3 text-sm sm:h-[34px]',
+                    'inline-flex h-11 items-center gap-2 rounded-md border px-3 text-base shadow-card sm:h-[34px]',
                     tags.length
                       ? 'border-accent-line bg-accent-subtle text-accent'
-                      : 'border-border-input bg-surface text-fg hover:bg-hover',
+                      : 'border-edge bg-surface text-fg hover:bg-hover',
                   )}
                   aria-label={
                     tags.length ? `Tags ${tags.length}: ${tags.join(', ')}` : 'Tags: Filter by tag'

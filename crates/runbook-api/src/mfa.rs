@@ -14,6 +14,7 @@ use runbook_core::{
 };
 use serde_json::json;
 
+pub const AGENT_ACTIONS: &str = "/v1/orgs/{org}/agent-actions";
 pub const ORG_SECURITY: &str = "/v1/orgs/{org}/security";
 pub const OWNER_RESET: &str = "/v1/orgs/{org}/users/{user}/mfa/reset";
 pub const INTERNAL_POLICY: &str = "/internal/mfa-policy";
@@ -632,8 +633,12 @@ async fn reset<B: Backends>(backends: &B, r: &Request) -> Result<(), Box<Respons
     }
 }
 
-pub(crate) async fn org_security<B: Backends>(backends: &B, r: &Request) -> Response {
-    match update(backends, r).await {
+pub(crate) async fn org_security<B: Backends>(
+    backends: &B,
+    r: &Request,
+    v07_formats: bool,
+) -> Response {
+    match update(backends, r, v07_formats).await {
         Ok(body) => Response::json(200, body, &r.request_id),
         Err(response) => *response,
     }
@@ -648,6 +653,7 @@ fn dry_run(r: &Request) -> bool {
 async fn update<B: Backends>(
     backends: &B,
     r: &Request,
+    v07_formats: bool,
 ) -> Result<serde_json::Value, Box<Response>> {
     let error = |status, code| Box::new(Response::error(status, code, &r.request_id));
     let unavailable = || error(503, "storage.unavailable");
@@ -659,10 +665,31 @@ async fn update<B: Backends>(
             let (status, code) = e.status();
             error(status, code)
         })?;
-    if let Some(params) = match_path(ORG_SECURITY, &r.path)
+    let actions = r.path.ends_with("/agent-actions");
+    if let Some(params) = match_path(if actions { AGENT_ACTIONS } else { ORG_SECURITY }, &r.path)
         && params["org"] != record.org_id.as_str()
     {
         return Err(error(404, "resource.not_found"));
+    }
+    if actions && r.method == "GET" {
+        let now = directory
+            .current_time_ms()
+            .await
+            .map_err(|_| unavailable())?;
+        let snapshot = directory
+            .snapshot(&record.org_id)
+            .await
+            .map_err(|_| unavailable())?;
+        use runbook_core::credentials::{AuthError, Principal, authorize_directory_read};
+        match authorize_directory_read(&record, &snapshot, now) {
+            Ok(Principal::Human { .. } | Principal::Agent { .. }) => {
+                return Ok(
+                    json!({"agent_everyday_actions":v07_formats && snapshot.agent_everyday_actions}),
+                );
+            }
+            Ok(_) | Err(AuthError::Forbidden) => return Err(error(403, "auth.forbidden")),
+            Err(_) => return Err(error(401, "auth.invalid_credential")),
+        }
     }
     let CredentialPrincipal::User {
         user_id,
@@ -688,6 +715,43 @@ async fn update<B: Backends>(
         .is_some_and(|user| user.active && user.role == OrgRole::Owner)
     {
         return Err(error(403, "auth.forbidden"));
+    }
+    if actions {
+        if !fresh_at_issue(r, snapshot.security, now) {
+            return Err(Box::new(step_up(&r.request_id, snapshot.security)));
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Setting {
+            agent_everyday_actions: bool,
+        }
+        let Setting {
+            agent_everyday_actions: enabled,
+        } = serde_json::from_value(r.body.clone()).map_err(|_| error(400, "request.invalid"))?;
+        if enabled && !v07_formats {
+            let mut response = error(422, "agent_actions.formats_disabled");
+            response.body["detail"] = json!(
+                "Enable RUNBOOK_ENABLE_V07_FORMATS=1 on every server before allowing everyday actions for agents."
+            );
+            return Err(response);
+        }
+        if enabled != snapshot.agent_everyday_actions
+            && directory
+                .commit(DirectoryCommit {
+                    org_id: record.org_id.clone(),
+                    expected_revision: snapshot.revision,
+                    mutations: vec![DirectoryMutation::SetAgentActions {
+                        enabled,
+                        actor: user_id.clone(),
+                    }],
+                })
+                .await
+                .map_err(|_| unavailable())?
+                == CommitResult::Conflict
+        {
+            return Err(error(409, "directory.concurrent_change"));
+        }
+        return Ok(json!({"agent_everyday_actions":enabled}));
     }
     if r.method == "GET" {
         return Ok(json!(snapshot.security));

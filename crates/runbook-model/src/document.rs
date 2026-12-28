@@ -7,7 +7,20 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SlackFeedback {
+    pub up: i64,
+    pub down: i64,
+}
+impl SlackFeedback {
+    pub fn counts(up: i64, down: i64) -> Option<Self> {
+        (up + down > 0).then_some(Self { up, down })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ExecutionDocumentView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slack_feedback: Option<SlackFeedback>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub continuations: Vec<crate::ExecutionId>,
     pub header: ExecutionView,
@@ -159,6 +172,9 @@ pub struct Reassignment {
     pub from: Vec<crate::RecipientRef>,
     pub to: crate::RecipientRef,
     pub by: crate::UserId,
+    /// When true the user ID identifies the sponsoring person, not the author.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent: bool,
     pub reason: Option<String>,
     pub at_ms: i64,
 }
@@ -191,6 +207,9 @@ pub struct RunComment {
     pub id: String,
     pub execution_id: crate::ExecutionId,
     pub author: crate::UserId,
+    /// When true the user ID identifies the sponsoring person, not the author.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent: bool,
     pub created_at_ms: i64,
     pub edited_at_ms: Option<i64>,
     pub revision: u64,

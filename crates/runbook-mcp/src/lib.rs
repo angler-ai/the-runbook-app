@@ -5,8 +5,10 @@
 //!
 //! The server is stateless: it keeps no MCP session, tools/call works on a
 //! fresh connection, and claims travel in tool arguments.
+pub mod access;
 pub mod backend;
 pub mod catalog;
+pub mod control;
 pub mod logs;
 pub mod ops;
 pub mod render;
@@ -57,9 +59,14 @@ pub async fn call_tool_async<B: AsyncBackend + ?Sized>(
     name: &str,
     arguments: &Value,
 ) -> Value {
+    if let Some(refusal) = access::refusal(backend, name, arguments).await {
+        return refusal;
+    }
     match tools::definition(name) {
-        Some(def) => tools::call(backend, name, arguments, &def["inputSchema"]).await,
-        None => json!({
+        Some(def) if access::access(name).is_some() => {
+            tools::call(backend, name, arguments, &def["inputSchema"]).await
+        }
+        _ => json!({
             "content": [{"type": "text", "text": format!("unknown tool {name}")}],
             "isError": true
         }),
@@ -152,7 +159,10 @@ pub async fn handle_message_async<B: AsyncBackend + ?Sized>(
             )
         }
         "ping" => result(id, json!({})),
-        "tools/list" => result(id, json!({"tools": tool_definitions()})),
+        "tools/list" => {
+            let tools = access::catalog(backend.live_caller().await);
+            result(id, json!({"tools":tools}))
+        }
         "tools/call" => {
             let Some(name) = params["name"].as_str() else {
                 return Some(error(id, -32602, "tools/call needs params.name"));

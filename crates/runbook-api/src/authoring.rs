@@ -32,6 +32,7 @@ pub fn recognizes(path: &str) -> bool {
 #[derive(Clone, Debug)]
 pub struct AuthoringLimits {
     pub v06_formats: bool,
+    pub v07_formats: bool,
     pub source_bytes: usize,
     pub skill_bytes: u64,
 }
@@ -40,6 +41,7 @@ impl Default for AuthoringLimits {
         Self {
             source_bytes: 1_048_576,
             v06_formats: false,
+            v07_formats: false,
             skill_bytes: u64::MAX,
         }
     }
@@ -422,7 +424,35 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 }
                 _ => return Err(error(r, 404, "resource.not_found")),
             };
+            let candidates = match &command {
+                AuthoringCommand::Archive {
+                    runbook_id,
+                    archived: false,
+                    ..
+                } => store
+                    .version_data(runbook_id, None)
+                    .await
+                    .ok()
+                    .and_then(|v| slack_candidate(runbook_id, &v.source))
+                    .into_iter()
+                    .collect(),
+                AuthoringCommand::Publish {
+                    runbook_id,
+                    prepared,
+                    ..
+                } => slack_candidate(runbook_id, &prepared.source)
+                    .into_iter()
+                    .collect(),
+                AuthoringCommand::Sync { ops, .. } => ops
+                    .iter()
+                    .filter_map(|op| slack_candidate(&op.runbook_id, &op.prepared.source))
+                    .collect(),
+                _ => vec![],
+            };
             match store.commit_authoring(s.revision, replay, command).await {
+                Err(StoreError::InvalidBatch("slack_trigger.overlap")) => {
+                    return Err(slack_overlap(r, &store, &candidates, &record, &s, now).await);
+                }
                 Err(StoreError::InvalidBatch("directory.concurrent_change")) => continue,
                 v => return v.map_err(|e| store_error(r, e)),
             }
@@ -482,6 +512,29 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
     }
 
     fn publication_format(&self, r: &Request, source: &str) -> Result<(), Error> {
+        if !self.limits.v07_formats
+            && runbook_spec::parse(source)
+                .is_ok_and(|spec| runbook_spec::capabilities::uses_metrics(&spec))
+        {
+            let mut response = error(r, 422, "spec.metric_disabled");
+            response.body["detail"] = json!(
+                "Enable RUNBOOK_ENABLE_V07_FORMATS=1 on every server before publishing run metrics."
+            );
+            return Err(response);
+        }
+        if !self.limits.v07_formats
+            && runbook_spec::parse(source).is_ok_and(|spec| {
+                spec.source_json()["spec"]["triggers"]
+                    .get("slack")
+                    .is_some()
+            })
+        {
+            let mut response = error(r, 422, "spec.slack_disabled");
+            response.body["detail"] = json!(
+                "Enable RUNBOOK_ENABLE_V07_FORMATS=1 on every server before publishing Slack triggers."
+            );
+            return Err(response);
+        }
         if !self.limits.v06_formats
             && runbook_spec::parse(source)
                 .is_ok_and(|spec| runbook_spec::capabilities::uses_primary(&spec))
@@ -532,6 +585,50 @@ fn response(status: u16, body: Value) -> StoredResponse {
         body,
         etag: None,
     }
+}
+fn slack_candidate(
+    id: &RunbookId,
+    source: &str,
+) -> Option<(RunbookId, Vec<runbook_spec::ir::SlackTrigger>)> {
+    if !source.contains("slack") {
+        return None;
+    }
+    let ir = runbook_spec::parse(source)
+        .and_then(|spec| runbook_spec::normalize(&spec))
+        .ok()?;
+    (!ir.triggers.slack.is_empty()).then(|| (id.clone(), ir.triggers.slack))
+}
+async fn slack_overlap(
+    r: &Request,
+    store: &impl AuthoringStore,
+    candidates: &[(RunbookId, Vec<runbook_spec::ir::SlackTrigger>)],
+    record: &CredentialRecord,
+    s: &DirectorySnapshot,
+    now: i64,
+) -> Error {
+    let mut response = error(r, 409, "slack_trigger.overlap");
+    let conflicts = store.slack_conflicts(candidates).await.unwrap_or_default();
+    let names = readable_runbooks(conflicts, record, s, now);
+    if !names.is_empty() {
+        response.body["detail"] = json!(format!(
+            "Slack messages already go to {}.",
+            names.join(", ")
+        ));
+        response.body["runbooks"] = json!(names);
+    }
+    response
+}
+pub(crate) fn readable_runbooks(
+    conflicts: Vec<(ProjectId, String)>,
+    record: &CredentialRecord,
+    s: &DirectorySnapshot,
+    now: i64,
+) -> Vec<String> {
+    conflicts
+        .into_iter()
+        .filter(|(project, _)| authorize(record, s, now, project, Scope::RunbooksRead).is_ok())
+        .map(|(_, name)| name)
+        .collect()
 }
 fn store_error(r: &Request, e: StoreError) -> Error {
     match e {

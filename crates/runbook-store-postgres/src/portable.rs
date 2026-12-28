@@ -575,13 +575,33 @@ async fn write_project(
         .await
         .map_err(sql)?;
     }
+    let archived: std::collections::BTreeSet<_> = rows
+        .runbooks
+        .iter()
+        .filter(|r| r.record.archived)
+        .map(|r| &r.record.runbook_id)
+        .collect();
+    let mut latest = BTreeMap::new();
     for row in &rows.versions {
         let v = &row.version;
+        let index = crate::schedules::index(&v.source);
+        if let Some(number) = v.number
+            && !archived.contains(&row.runbook_id)
+            && latest.get(&row.runbook_id).is_none_or(|(n, _)| number > *n)
+        {
+            latest.insert(
+                &row.runbook_id,
+                (
+                    number,
+                    index.as_ref().map(|i| i.slack.clone()).unwrap_or_default(),
+                ),
+            );
+        }
         c.execute(
             &format!(
                 "INSERT INTO runbook.runbook_version \
-                 (org_id, project_id, runbook_id, {VERSION_COLUMNS}) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"
+                 (org_id, project_id, runbook_id, {VERSION_COLUMNS}, trigger_index) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"
             ),
             &[
                 &org,
@@ -598,10 +618,29 @@ async fn write_project(
                 &encode(&v.pins)?,
                 &v.published_by,
                 &v.published_at_ms,
+                &index.as_ref().map(encode).transpose()?,
             ],
         )
         .await
         .map_err(sql)?;
+        if let (Some(n), Some(index)) = (v.number, index) {
+            crate::analytics::metrics::publish(
+                c,
+                &data.scope,
+                &row.runbook_id,
+                n.get(),
+                &index.metrics,
+            )
+            .await
+            .map_err(store)?;
+        }
+    }
+    for (id, (_, routes)) in latest {
+        if !routes.is_empty() {
+            crate::schedules::check_slack(c, &data.scope, id, &routes)
+                .await
+                .map_err(store)?;
+        }
     }
     for draft in &rows.drafts {
         c.execute(
@@ -964,6 +1003,7 @@ async fn write_run<'a>(
             .await
             .map_err(sql)?;
         }
+        c.execute("DELETE FROM runbook.run_metric WHERE org_id=$1 AND execution_id=$2 AND role IN ('pending','value')", keys).await.map_err(sql)?;
         catalog::write_summary(c, summary, false)
             .await
             .map_err(store)?;

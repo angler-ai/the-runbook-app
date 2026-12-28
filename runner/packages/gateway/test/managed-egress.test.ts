@@ -10,6 +10,7 @@ import { connect as tls } from 'node:tls';
 import { Readable } from 'node:stream';
 import type { IncomingMessage } from 'node:http';
 import { expect, test, vi } from 'vitest';
+import { HttpError } from '@runbook/runner-shared/http';
 import { bindingHash } from '@runbook/runner-shared/binding';
 import type { GrantClaims, Label } from '@runbook/runner-shared/contracts/core';
 import { FUNCTION_LIMIT_DEFAULTS, type FunctionLimits } from '@runbook/runner-shared/contracts/function';
@@ -28,12 +29,13 @@ function upstream(body: string, headers: Record<string, string> = {}) {
   return Object.assign(Readable.from([Buffer.from(body)]), { statusCode: 200, headers }) as unknown as IncomingMessage;
 }
 
-async function fixture(options: { function?: 'published' | 'draft_test' | 'invocation'; effect?: Label; label?: Label;
+async function fixture(options: { connectionLimits?: { requests: number; response_bytes: number }; maxRequests?: number;
+  charge?: (cost: object) => Promise<void>; function?: 'published' | 'draft_test' | 'invocation'; effect?: Label; label?: Label;
   provider?: 'pagerduty' | 'slack'; providerBinding?: Record<string, unknown>; controlPlaneHosts?: ReadonlySet<string>; fence?: ReceiptFence; send?: Parameters<typeof sandboxListener>[0]['send']; generation?: number; google?: boolean; groupMaxLength?: number; bodyAuth?: boolean; bodyKey?: string; sourceRead?: Parameters<typeof sandboxListener>[0]['sourceRead']; connectionName?: string; resolve?: Parameters<typeof sandboxListener>[0]['resolve']; functionLimits?: Partial<FunctionLimits> } = {}) {
   const { effect = 'read', label = effect, function: purpose, google = false, generation = 1 } = options;
   const headerBinding = {
     hosts: [host], header_name: 'authorization', header_format: 'Bearer {}', ...(google && { type: 'google-identity' }),
-    request_policy: { version: 1, max_requests: 4, routes: [
+    request_policy: { version: 1, max_requests: options.maxRequests ?? 4, routes: [
       { id: 'query', method: 'POST', path: '/projects/billing/queries', effect,
         parameters: { group: { type: 'string', max_length: options.groupMaxLength ?? 30 } },
         body: { query: 'SELECT count(*) WHERE group_key = @group', group: { $parameter: 'group' }, maximumBytesBilled: '1024' },
@@ -79,7 +81,8 @@ async function fixture(options: { function?: 'published' | 'draft_test' | 'invoc
   const rules = { [destination]: effect === 'read' ? 'read' : 'write' } as const;
   const layers = [rules, rules, rules];
   const listener = await sandboxListener({
-    claims, store, layers, policy: async () => ({
+    claims, store, layers, charge: options.charge, policy: async () => ({
+      connectionLimits: options.connectionLimits,
       credentialLabels: { [credentialId]: label }, bindingHashes: { [credentialId]: fingerprint },
       destructive: claims.destructive, layers,
       ...(options.functionLimits && { functionLimits: { ...FUNCTION_LIMIT_DEFAULTS, ...options.functionLimits } }),
@@ -760,4 +763,104 @@ test('an upstream failure is a timeout only when the request deadline fired', as
     reason: 'upstream_unreachable', status: 502 });
   expect(describeEgressFailure(new SyntaxError('bad JSON'))).toMatchObject({ reason: 'policy_denied' });
   expect(describeEgressFailure(new Error('unexpected'))).toMatchObject({ reason: 'gateway_error', code: 'transport' });
+});
+
+test.each([32, 200])('connection limits admit exactly %i managed agent requests across renewals', async (requests) => {
+  const charge = vi.fn(async () => {});
+  const attempt = await fixture({ maxRequests: 200, charge,
+    ...(requests === 200 && { connectionLimits: { requests, response_bytes: 33554432 } }) });
+  const call = () => attempt.proxy('/projects/billing/queries', '{"group":"sales"}');
+  try {
+    for (let i = 0; i < requests; i++) {
+      if (i === 10) expect(attempt.renew({ ...attempt.claims, exp: attempt.claims.exp + 1 })).toBe(true);
+      expect(await call()).toMatch(/^HTTP\/1.1 200/);
+    }
+    const refused = await call();
+    expect(refused).toMatch(/^HTTP\/1.1 413/);
+    if (requests === 200) expect(refused).toContain('200 requests');
+    expect(attempt.send).toHaveBeenCalledTimes(requests);
+    expect(charge).toHaveBeenCalledTimes(requests === 200 ? 400 : 0);
+  } finally { attempt.close(); }
+});
+
+test('connection limits charge raw response bytes only and leave function limits independent', async () => {
+  const attempt = await fixture({ connectionLimits: { requests: 5, response_bytes: 3 },
+    charge: async () => {}, send: async () => upstream('abc') });
+  try {
+    const call = () => attempt.proxy('/projects/billing/queries', '{"group":"sales"}');
+    expect(await call()).toMatch(/^HTTP\/1.1 200/);
+    expect(await call()).toContain('3 response bytes');
+    expect(attempt.send).toHaveBeenCalledTimes(1);
+  } finally { attempt.close(); }
+  const fn = await fixture({ function: 'published', maxRequests: 200, functionLimits: { egress_requests: 40 } });
+  try {
+    for (let i = 0; i < 32; i++) expect((await fn.query()).status).toBe(200);
+    expect((await fn.query()).status).toBe(403);
+  } finally { fn.close(); }
+});
+
+test.each(['pagerduty_trigger', 'pagerduty_resolve', 'run_failed_page'])('maintained %s sends only approved Events fields and recovers receipts', async (name) => {
+  const { pagerDutyConnection } = await import('@runbook/runner-shared/connection-presets');
+  const config = pagerDutyConnection().config;
+  const source = await readFile(new URL(`../../../../web/src/features/functions/templates/${name}.py`, import.meta.url), 'utf8');
+  const key = name === 'run_failed_page' ? 'runbook:p:rb' : 'a'.repeat(255);
+  const secret = 'private-routing-value';
+  const deliveries: unknown[] = [];
+  const receipts: string[] = [];
+  const attempt = await fixture({ function: name === 'run_failed_page' ? 'invocation' : 'published',
+    provider: 'pagerduty', providerBinding: config, bodyKey: secret, effect: 'write',
+    fence: { begin: async () => 'exchange', confirm: async (_, ref) => { receipts.push(ref); } },
+    send: async (_, destination, method, path, headers, bytes) => {
+      deliveries.push([destination, method, path, headers.get('authorization'), JSON.parse(bytes.toString())]);
+      return Object.assign(upstream(JSON.stringify({ status: 'success', dedup_key: key, ignored: 'provider error' })), { statusCode: 202 });
+    } });
+  const scratch = await mkdtemp(join(tmpdir(), 'rb-pd-'));
+  const socket = join(scratch, 'sdk.sock');
+  const relay = sdkRelay(() => attempt);
+  await new Promise<void>((resolve) => relay.listen(socket, resolve));
+  const link = 'https://example.org/x/exe';
+  const details = [{ name: 'team', value: 'ops' }];
+  const event = { type: 'execution.completed', status: 'failed', project: 'p', runbook_id: 'rb', execution_id: 'exe',
+    failed_step_path: 'fallback', failed_step_title: 'x' + '界'.repeat(200), terminal_error_code: 'E'.repeat(600),
+    runbook_slug: '界'.repeat(500), run_web_url: link, run_title: 'private', terminal_error_message: 'provider error', inputs: { private: true }, outputs: 'raw' };
+  const inputs = name === 'run_failed_page' ? { event } : name === 'pagerduty_trigger' ?
+    { key, summary: 'Health', source: 'monitor', severity: 'error', link, details } : { key };
+  const invoke = (data: object, operation: object | null = { reference: 'test' }) => promisify(execFile)('python3', ['-B', '-c',
+    'import io, os, sys\nsys.stdin = io.StringIO(os.environ["TEST_INPUT"])\n' + source], { env: {
+      PATH: process.env.PATH, RUNBOOK_FUNCTION_SOCKET: socket, PYTHONPATH: fileURLToPath(new URL('../../../bin/function', import.meta.url)),
+      TEST_INPUT: JSON.stringify({ inputs: data, operation }),
+    } });
+  try {
+    expect(JSON.parse((await invoke(inputs, null)).stdout).outputs.action).toBe('skipped');
+    if (name === 'run_failed_page') {
+      for (const extra of [{ status: 'succeeded' }, { type: 'webhook.test' }])
+        expect(JSON.parse((await invoke({ event: { ...event, ...extra } })).stdout).outputs.action).toBe('skipped');
+    } else {
+      await expect(invoke({ ...inputs, key: 'é'.repeat(128) })).rejects.toMatchObject({ stderr: expect.stringContaining('255') });
+      if (name === 'pagerduty_trigger') await expect(invoke({ ...inputs, details: Array(9).fill(details[0]) })).rejects.toThrow();
+    }
+    expect(deliveries).toHaveLength(0);
+    const result = await invoke(inputs);
+    expect(result.stdout + result.stderr).not.toContain(secret);
+    expect(receipts).toEqual([key]);
+    expect((await invoke(inputs, { reference: 'test', provider_ref: key })).stdout).toBe(result.stdout);
+    const payload = name === 'run_failed_page' ?
+      { source: 'Runbook', severity: 'warning', summary: 'Runbook failed: ' + '界'.repeat(336),
+        custom_details: { fields: [{ name: 'Runbook', value: 'rb' }, { name: 'Execution', value: 'exe' },
+          { name: 'Failed step', value: 'x' + '界'.repeat(170) }, { name: 'Error code', value: 'E'.repeat(512) }] } } :
+      { source: 'monitor', severity: 'error', summary: 'Health', custom_details: { fields: details } };
+    expect(deliveries).toEqual([['events.pagerduty.com', 'POST', '/v2/enqueue', null, {
+      routing_key: secret, dedup_key: key, ...(name === 'pagerduty_resolve' ? { event_action: 'resolve' } :
+        { event_action: 'trigger', payload, links: [{ href: link }] }),
+    }]]);
+  } finally {
+    relay.close();
+    attempt.close();
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test('an upstream error cannot supply connection limit text', () => {
+  const failure = upstreamFailure(new HttpError(413, 'egress.connection_limit', 'private'), new AbortController().signal);
+  expect(describeEgressFailure(failure).message).not.toContain('private');
 });

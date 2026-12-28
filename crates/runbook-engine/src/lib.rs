@@ -91,7 +91,10 @@ pub use data::{
     evaluate_assignments, evaluate_concurrency_key, evaluate_execution_title, evaluate_outputs,
     outputs_bytes, prepare_start,
 };
-pub use trigger::{WebhookError, WebhookOutcome, webhook_start};
+pub use trigger::{
+    SlackMessage, WebhookError, WebhookOutcome, slack_reply, slack_start, slack_working,
+    webhook_start,
+};
 
 mod branch;
 pub use event::SkipReason;

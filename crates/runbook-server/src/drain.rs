@@ -159,10 +159,12 @@ fn fanout_step_title(intent: &runbook_engine::NotificationIntent) -> Option<&str
 
 /// One drain worker's stores. Tenant stores share a single connection pool.
 pub struct Drainer {
-    config: ServerConfig,
+    pub(crate) slack_access: std::collections::HashMap<String, crate::slack_starts::Access>,
+    pub(crate) last_slack_purge: Option<std::time::Instant>,
+    pub(crate) config: ServerConfig,
     base: Option<PostgresExecutionStore>,
     directory: PostgresDirectory,
-    settings: DrainSettings,
+    pub(crate) settings: DrainSettings,
     webhooks: PostgresWebhooks,
     runners: runbook_store_postgres::PostgresRunners,
     notify: PostgresNotify,
@@ -171,7 +173,7 @@ pub struct Drainer {
     analytics_outage: bool,
     last_cost_poll: Option<std::time::Instant>,
     transport: crate::webhooks::HttpTransport,
-    sealer: Option<crate::webhooks::AeadSealer>,
+    pub(crate) sealer: Option<crate::webhooks::AeadSealer>,
     delivery: DeliverySettings,
     /// ARC2: the store day and host instant of the last archive pass.
     archived: Option<(i64, std::time::Instant)>,
@@ -208,6 +210,8 @@ impl Drainer {
             objects,
             last_swept: None,
             scheduled: None,
+            slack_access: Default::default(),
+            last_slack_purge: None,
         }
     }
     /// HOST1: the flag that makes passes stop early (shared with the worker).
@@ -1034,45 +1038,95 @@ impl DrainWorker {
                             } else {
                                 pass
                             };
-                            loop {
-                                let result = match pass {
-                                    Pass::Drain => match drainer.drain_once().await {
-                                        Ok(mut stats) => {
-                                            if let Ok(Some(archive)) =
-                                                drainer.archive_if_due().await
-                                            {
-                                                stats.archive = archive.archive;
-                                            }
-                                            if let Ok(Some(swept)) = drainer.sweep_if_due().await {
-                                                stats.blobs_swept = swept.blobs_swept;
-                                            }
-                                            if let Err(error) = drainer.schedule_if_due().await {
-                                                crate::log::warning("triggers", error.0);
-                                            }
-                                            Ok(stats)
-                                        }
-                                        other => other,
-                                    },
-                                    Pass::Analytics => drainer.analytics_once().await,
-                                    Pass::Deliver => drainer.deliver_once().await,
-                                    #[cfg(test)]
-                                    Pass::PanicOnce => panic!("injected worker panic"),
-                                };
-                                if result.is_ok() {
-                                    health.store(false, Ordering::Release);
+                            let slack = async {
+                                if !matches!(pass, Pass::Drain) {
+                                    return std::future::pending::<()>().await;
                                 }
-                                let busy = matches!(result, Ok(stats) if stats.busy());
-                                if busy {
-                                    if stopped.try_recv().is_ok() {
-                                        return;
+                                let mut slack =
+                                    Drainer::new(config.clone(), settings).with_stop(flag.clone());
+                                loop {
+                                    if slack.slack_pass().await.is_err() {
+                                        crate::log::warning("slack", "Slack queue unavailable");
                                     }
-                                    continue;
+                                    tokio::select! {
+                                        _=crate::slack_starts::WAKE.notified()=>{},
+                                        _=tokio::time::sleep(settings.idle)=>{}
+                                    }
                                 }
-                                tokio::select! {
-                                    _ = &mut stopped => return,
-                                    _ = tokio::time::sleep(settings.idle) => {}
+                            };
+                            let replies = async {
+                                if !matches!(pass,Pass::Drain) {
+                                    return std::future::pending::<()>().await;
                                 }
-                            }
+                                let worker=Drainer::new(config.clone(),settings).with_stop(flag.clone());
+                                let indicators=async {
+                                    loop {
+                                        if worker.initial_indicators().await.is_err(){
+                                            crate::log::warning("slack","Slack indicator queue unavailable");
+                                        }
+                                        tokio::select!{
+                                            _ = crate::slack_replies::WAKE.notified()=>{},
+                                            _ = tokio::time::sleep(std::time::Duration::from_millis(500))=>{}
+                                        }
+                                    }
+                                };
+                                let delivery=async {
+                                    let mut worker=Drainer::new(config.clone(),settings).with_stop(flag.clone());
+                                    loop {
+                                        if worker.slack_reply_pass().await.is_err(){
+                                            crate::log::warning("slack","Slack reply queue unavailable");
+                                        }
+                                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                                    }
+                                };
+                                tokio::join!(indicators,delivery);
+                            };
+                            tokio::pin!(slack);
+                            let normal = async {
+                                loop {
+                                    let result = match pass {
+                                        Pass::Drain => match drainer.drain_once().await {
+                                            Ok(mut stats) => {
+                                                if let Ok(Some(archive)) =
+                                                    drainer.archive_if_due().await
+                                                {
+                                                    stats.archive = archive.archive;
+                                                }
+                                                if let Ok(Some(swept)) =
+                                                    drainer.sweep_if_due().await
+                                                {
+                                                    stats.blobs_swept = swept.blobs_swept;
+                                                }
+                                                if let Err(error) = drainer.schedule_if_due().await
+                                                {
+                                                    crate::log::warning("triggers", error.0);
+                                                }
+                                                Ok(stats)
+                                            }
+                                            other => other,
+                                        },
+                                        Pass::Analytics => drainer.analytics_once().await,
+                                        Pass::Deliver => drainer.deliver_once().await,
+                                        #[cfg(test)]
+                                        Pass::PanicOnce => panic!("injected worker panic"),
+                                    };
+                                    if result.is_ok() {
+                                        health.store(false, Ordering::Release);
+                                    }
+                                    let busy = matches!(result, Ok(stats) if stats.busy());
+                                    if busy {
+                                        if stopped.try_recv().is_ok() {
+                                            return;
+                                        }
+                                        continue;
+                                    }
+                                    tokio::select! {
+                                        _ = &mut stopped => return,
+                                        _ = tokio::time::sleep(settings.idle) => {}
+                                    }
+                                }
+                            };
+                            tokio::select! { _=slack=>{}, _=normal=>{},_=replies=>{} }
                         });
                     },
                     |delay| {

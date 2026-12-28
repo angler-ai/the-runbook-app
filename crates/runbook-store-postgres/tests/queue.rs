@@ -105,3 +105,62 @@ async fn a_released_lease_is_claimable_at_once_and_fenced() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "requires private DATABASE_URL"]
+async fn acknowledged_history_is_never_decoded_and_due_notifications_are_fenced() {
+    use runbook_store_conformance::StoreFactory;
+    with_factory(async |f| {
+        let s = f
+            .create(runbook_store_conformance::execution::projection())
+            .await?;
+        let mut batch = runbook_store_conformance::execution::batch();
+        batch.timers.clear();
+        batch.claims.clear();
+        batch.idempotency.clear();
+        let item = batch.outbox[0].clone();
+        batch.outbox = ["a", "b", "c", "d"]
+            .into_iter()
+            .map(|id| {
+                let mut n = item.clone();
+                n.event_id = id.into();
+                n
+            })
+            .collect();
+        s.commit(batch).await?;
+        let leases = s.claim_due(3, 60000).await?;
+        assert_eq!(leases.len(), 3);
+        s.ack(&leases[0].id, leases[0].generation).await?;
+        f.expire_lease(&s, &leases[1]).await?;
+        // A deliberately undecodable historical body proves it never reached the drain.
+        let c = f.admin.client();
+        c.execute(
+            "UPDATE runbook.execution_outbox SET body='bad' WHERE event_id='a'",
+            &[],
+        )
+        .await
+        .unwrap();
+        let other = f.fresh_store(scope(1)).await;
+        let (a, b) = tokio::join!(s.claim_due(10, 60000), other.claim_due(10, 60000));
+        let mut due = a?;
+        due.extend(b?);
+        assert_eq!(due.len(), 2);
+        assert!(
+            due.iter()
+                .any(|l| l.id == leases[1].id && l.generation == leases[1].generation + 1)
+        );
+        assert!(
+            due.iter()
+                .any(|l| matches!(&l.id.kind,WorkKind::Notification{event_id} if event_id=="d"))
+        );
+        assert_eq!(
+            c.query_one("SELECT count(*) FROM runbook.execution_outbox", &[])
+                .await
+                .unwrap()
+                .get::<_, i64>(0),
+            4
+        );
+        Ok(())
+    })
+    .await;
+}

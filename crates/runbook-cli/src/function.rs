@@ -9,6 +9,8 @@ use std::path::PathBuf;
 
 #[derive(Subcommand, Debug)]
 pub enum FunctionCommands {
+    #[command(flatten)]
+    Control(crate::control::Function),
     #[command(about = "Upload a .py or .ts file as a project function")]
     Push(PushArgs),
     #[command(about = "List the current project function versions")]
@@ -111,6 +113,7 @@ pub struct PushArgs {
 impl FunctionCommands {
     fn project(&self) -> &ProjectArgs {
         match self {
+            Self::Control(_) => unreachable!(),
             Self::Push(a) => &a.project,
             Self::List(a) => a,
             Self::Get(a) => &a.function.project,
@@ -122,6 +125,9 @@ impl FunctionCommands {
     }
 
     pub fn is_json(&self) -> bool {
+        if let Self::Control(c) = self {
+            return c.0.json;
+        }
         self.project().json
     }
 }
@@ -131,6 +137,9 @@ pub fn handle(env: &Env, command: FunctionCommands) -> i32 {
 }
 
 fn run(env: &Env, command: FunctionCommands) -> Exit<i32> {
+    if let FunctionCommands::Control(c) = command {
+        return c.0.run(env);
+    }
     let project = command.project().project.as_deref().unwrap_or("default");
     crate::selector::validate_project_ref(project).map_err(usage)?;
     let path = format!("/v1/projects/{project}/functions");
@@ -175,7 +184,7 @@ fn run(env: &Env, command: FunctionCommands) -> Exit<i32> {
                 &query,
             )?
         }
-        FunctionCommands::Invocation(_) => unreachable!(),
+        FunctionCommands::Control(_) | FunctionCommands::Invocation(_) => unreachable!(),
         FunctionCommands::Usage(a) => get(&format!("{}/usage", named(&path, &a.name)?), &[])?,
     };
     let body = &reply.body;
@@ -183,7 +192,7 @@ fn run(env: &Env, command: FunctionCommands) -> Exit<i32> {
         print_json(body);
     } else {
         match command {
-            FunctionCommands::Invocation(_) => unreachable!(),
+            FunctionCommands::Control(_) | FunctionCommands::Invocation(_) => unreachable!(),
             FunctionCommands::Get(_) => {
                 print!(
                     "{}",

@@ -88,7 +88,7 @@ function compiler(): CompilerBackend & { sources: string[] } {
   };
 }
 
-function handlers(latestVersion: number | null) {
+function handlers(latestVersion: number | null, scopes?: string[]) {
   return [
     http.get('*/v1/runbooks/:rb', () =>
       HttpResponse.json({
@@ -135,7 +135,7 @@ function handlers(latestVersion: number | null) {
     http.get('*/v1/runbooks/:rb/versions', () =>
       HttpResponse.json({ items: [], next_cursor: null }),
     ),
-    ...editorHandlers({ draft: { source: DRAFT, revision: 3 }, latestVersion }),
+    ...editorHandlers({ draft: { source: DRAFT, revision: 3 }, latestVersion, scopes }),
   ];
 }
 
@@ -514,4 +514,65 @@ it('lists omitted triggers before creating a draft and shows slug conflicts', as
   expect(await dialog.findByRole('alert')).toHaveTextContent('already exists');
   expect(body?.slug).toBe('post-deploy-copy');
   expect(body?.source).not.toContain('triggers');
+});
+
+it('keeps metric filters in the URL and sends repeated values without changing Source', async () => {
+  const user = userEvent.setup();
+  const requests: URLSearchParams[] = [];
+  server.use(
+    http.get('*/v1/projects/prj_1/runbooks/' + RB + '/metrics', ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      requests.push(params);
+      return HttpResponse.json({ bucket: params.get('bucket'), metrics: [] });
+    }),
+    ...handlers(3),
+  );
+  const router = renderPage(
+    `/p/prod/runbooks/${RB}?tab=metrics&versions=1,3&status=succeeded,failed&tz=UTC&from=2026-02-01&to=2026-02-28`,
+    compiler(),
+  );
+  expect(await screen.findByRole('tab', { name: 'Metrics' })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  expect(await screen.findByText(/Track as metric/)).toBeVisible();
+  expect(requests[0]!.getAll('version')).toEqual(['1', '3']);
+  expect(requests[0]!.getAll('status')).toEqual(['succeeded', 'failed']);
+  expect(Object.fromEntries(requests[0]!)).toMatchObject({
+    from: '2026-02-01',
+    to: '2026-02-28',
+    tz: 'UTC',
+  });
+  await user.selectOptions(screen.getByLabelText('Group by'), 'month');
+  await user.selectOptions(screen.getByLabelText('Date range'), '7');
+  await user.click(screen.getByRole('button', { name: 'Remove version 1' }));
+  await user.click(screen.getByRole('button', { name: /Remove status Failed/i }));
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({
+      tab: 'metrics',
+      range: 7,
+      bucket: 'month',
+      versions: '3',
+      status: 'succeeded',
+    }),
+  );
+  expect(requests.at(-1)!.getAll('version')).toEqual(['3']);
+  await user.click(screen.getByRole('tab', { name: 'Source' }));
+  await waitFor(() => expect(router.state.location.search).toEqual({ tab: 'source' }));
+  await user.click(screen.getByRole('tab', { name: 'Metrics' }));
+  await waitFor(() => expect(router.state.location.search).toEqual({ tab: 'metrics' }));
+});
+
+it('does not request metrics without permission to read runs', async () => {
+  const requested = vi.fn();
+  server.use(
+    http.get('*/v1/projects/prj_1/runbooks/' + RB + '/metrics', () => {
+      requested();
+      return HttpResponse.json({ bucket: 'day', metrics: [] });
+    }),
+    ...handlers(2, ['runbooks:read']),
+  );
+  renderPage(`/p/prod/runbooks/${RB}?tab=metrics`, compiler());
+  expect(await screen.findByRole('alert')).toHaveTextContent(/access to this runbook’s runs/);
+  expect(requested).not.toHaveBeenCalled();
 });

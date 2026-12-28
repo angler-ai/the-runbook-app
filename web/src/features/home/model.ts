@@ -378,11 +378,14 @@ export function principalActor(principal: string, nameOf: NameOf): Actor {
   const rest = at < 0 ? principal : principal.slice(at + 1);
   if (prefix === 'user' || prefix === 'human' || (!prefix && /^usr_/.test(principal)))
     return { kind: 'person', label: nameOf(rest) };
+  if (prefix === 'agent' && rest.startsWith('usr_'))
+    return { kind: 'agent', label: `Agent for ${nameOf(rest)}` };
   if (prefix === 'agent') return { kind: 'agent', label: rest || 'An agent' };
   if (prefix === 'service') return { kind: 'service', label: 'A service token' };
   if (prefix === 'execution') return { kind: 'run', label: 'A parent run' };
   // LANG9b: started by the runbook's own schedule or webhook trigger.
   if (prefix === 'schedule') return { kind: 'system', label: `Schedule ${rest}` };
+  if (prefix === 'slack') return { kind: 'system', label: `Slack trigger ${rest}` };
   if (prefix === 'webhook') return { kind: 'system', label: `Webhook ${rest}` };
   return { kind: 'system', label: principal || 'The system' };
 }

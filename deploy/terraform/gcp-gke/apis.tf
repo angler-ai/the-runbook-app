@@ -1,11 +1,15 @@
 locals {
-  required_services = toset(concat([
-    "container.googleapis.com",
-    "sqladmin.googleapis.com",
-    "servicenetworking.googleapis.com",
-    "compute.googleapis.com",
-    "storage.googleapis.com",
-  ], var.runner_enabled ? ["cloudasset.googleapis.com", "cloudkms.googleapis.com", "aiplatform.googleapis.com", "secretmanager.googleapis.com", "dns.googleapis.com", "iamcredentials.googleapis.com", "sts.googleapis.com"] : []))
+  required_services = toset(concat(
+    [
+      "container.googleapis.com",
+      "sqladmin.googleapis.com",
+      "servicenetworking.googleapis.com",
+      "compute.googleapis.com",
+      "storage.googleapis.com",
+    ],
+    local.alerts_enabled ? ["monitoring.googleapis.com"] : [],
+    var.runner_enabled ? ["cloudasset.googleapis.com", "cloudkms.googleapis.com", "aiplatform.googleapis.com", "secretmanager.googleapis.com", "dns.googleapis.com", "iamcredentials.googleapis.com", "sts.googleapis.com"] : [],
+  ))
 }
 
 resource "google_project_service" "apis" {

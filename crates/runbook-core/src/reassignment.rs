@@ -113,9 +113,18 @@ pub async fn reassign<S: SessionStore>(
     replay: Option<&Replay>,
 ) -> Result<Reassignment, ActorError> {
     let reject = ActorError::rejected;
-    let user = principal
-        .user_id()
-        .ok_or_else(|| reject("auth.forbidden"))?;
+    let sponsor;
+    let (user, agent) = match &principal.actor {
+        ActorRef::Human { user_id } => (user_id, false),
+        ActorRef::Agent { principal_id, .. } if work.runtime.directory.agent_everyday_actions => {
+            sponsor = principal_id
+                .strip_prefix("agent:")
+                .and_then(|id| id.parse::<UserId>().ok())
+                .ok_or_else(|| reject("auth.forbidden"))?;
+            (&sponsor, true)
+        }
+        _ => return Err(reject("auth.forbidden")),
+    };
     let op = format!("reassign:{id}");
     if let Some(saved) = work.replayed(principal, replay, &op).await? {
         return Ok(saved);
@@ -126,6 +135,9 @@ pub async fn reassign<S: SessionStore>(
         return Err(reject("execution.unsupported_engine_version"));
     }
     let step = &state.steps[i];
+    if agent && step.approval.is_some() {
+        return Err(reject("auth.forbidden"));
+    }
     let dir = &work.runtime.directory;
     let project = &work.runtime.scope.project_id;
     let mut from = current(state, step);
@@ -234,6 +246,7 @@ pub async fn reassign<S: SessionStore>(
     let change = Reassignment {
         step_run_id: id.clone(),
         by: user.clone(),
+        agent,
         to,
         from,
         reason,

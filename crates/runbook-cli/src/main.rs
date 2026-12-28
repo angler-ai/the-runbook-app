@@ -47,6 +47,15 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    #[command(
+        subcommand,
+        about = "Read runbook metrics and their contributing values"
+    )]
+    Metrics(runbook_cli::control::Metrics),
+    #[command(subcommand, about = "Inspect and control published schedules")]
+    Schedule(runbook_cli::control::Schedule),
+    #[command(subcommand, about = "Archive, detach and compare runbooks")]
+    Runbook(runbook_cli::control::Book),
     #[command(subcommand, about = "Manage a local single-server installation")]
     Server(runbook_cli::server::ServerCommand),
     #[command(subcommand, about = "Manage CLI contexts")]
@@ -139,8 +148,14 @@ impl Commands {
     pub fn is_json_or_jsonl(&self) -> bool {
         match self {
             Commands::Server(_) | Commands::Context(_) => false,
+            Commands::Spec(SpecCommands::Control(c)) => c.0.json,
+            Commands::Metrics(c) => c.0.json,
+            Commands::Schedule(c) => c.0.json,
+            Commands::Runbook(c) => c.0.json,
+            Commands::Sync(runbook_cli::sync::SyncCommands::Control(c)) => c.0.json,
             Commands::Spec(SpecCommands::Validate(args)) => args.json,
             Commands::Run(run_cmd) => match run_cmd {
+                RunCommands::Control(c) => c.0.json,
                 RunCommands::Start(args) => args.json,
                 RunCommands::Get(args) => args.json,
                 RunCommands::List(args) => args.json || args.jsonl,
@@ -160,6 +175,7 @@ impl Commands {
                 RunCommands::Evidence(args) => args.json,
             },
             Commands::Step(step_cmd) => match step_cmd {
+                StepCommands::Control(c) => c.0.json,
                 StepCommands::Next(args) => args.json,
                 StepCommands::Get(args) => args.json,
                 StepCommands::Logs(args) => args.json,
@@ -210,6 +226,7 @@ impl Commands {
             },
             Commands::Trigger(cmd) => cmd.json(),
             Commands::Memory(mem_cmd) => match mem_cmd {
+                memory::MemoryCommands::Control(c) => c.0.json,
                 memory::MemoryCommands::Search(args) => args.json,
                 memory::MemoryCommands::Save(args) => args.json,
                 memory::MemoryCommands::Edit(args) => args.json,
@@ -329,6 +346,8 @@ pub struct ContextUseArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum SpecCommands {
+    #[command(flatten)]
+    Control(runbook_cli::control::Spec),
     #[command(about = "Validate a runbook spec offline")]
     Validate(SpecValidateArgs),
 }
@@ -344,6 +363,8 @@ pub struct SpecValidateArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum RunCommands {
+    #[command(flatten)]
+    Control(runbook_cli::control::Run),
     #[command(about = "Start an execution")]
     Start(RunStartArgs),
     #[command(about = "Get an execution's details")]
@@ -1726,6 +1747,12 @@ fn run() -> i32 {
         },
         Commands::Me(cmd) => with_env(&cli_env, |env| runbook_cli::me::handle_me(env, cmd)),
         Commands::Org(cmd) => with_env(&cli_env, |env| admin::handle_org(env, cmd)),
+        Commands::Spec(SpecCommands::Control(c)) => {
+            with_env(&cli_env, |env| c.0.run(env).unwrap_or_else(|e| e))
+        }
+        Commands::Metrics(c) => with_env(&cli_env, |env| c.0.run(env).unwrap_or_else(|e| e)),
+        Commands::Schedule(c) => with_env(&cli_env, |env| c.0.run(env).unwrap_or_else(|e| e)),
+        Commands::Runbook(c) => with_env(&cli_env, |env| c.0.run(env).unwrap_or_else(|e| e)),
         Commands::User(cmd) => with_env(&cli_env, |env| admin::handle_user(env, cmd)),
         Commands::Invitation(cmd) => with_env(&cli_env, |env| admin::handle_invitation(env, cmd)),
         Commands::Docs(cmd) => with_env(&cli_env, |env| docs::handle(env, cmd)),
@@ -1886,9 +1913,10 @@ fn run() -> i32 {
                 eprintln!("error: set RUNBOOK_TOKEN or run `runbook login`");
                 return 2;
             };
-            let client = ApiClient::new(env.host, token);
+            let client = ApiClient::new(env.host.clone(), token);
 
             match run_cmd {
+                RunCommands::Control(c) => c.0.run(&env).unwrap_or_else(|e| e),
                 RunCommands::Start(args) => match handle_run_start(&client, args) {
                     Ok(code) => code,
                     Err(msg) => {
@@ -2186,3 +2214,6 @@ fn main() {
     let exit_code = run();
     process::exit(exit_code);
 }
+
+#[cfg(test)]
+mod coverage_tests;

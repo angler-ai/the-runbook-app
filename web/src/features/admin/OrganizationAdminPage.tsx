@@ -1,3 +1,4 @@
+import { AgentActions } from './AgentActions';
 import { OrganizationAudit, type AuditFilters } from './OrganizationAudit';
 import { Offboarding } from './Offboarding';
 import { StatusPill } from '../../ui/status/StatusPill';
@@ -49,13 +50,16 @@ import {
   Key,
   Lock,
   Mail,
+  MessageSquare,
   Plus,
+  ScrollText,
   Server,
   Shield,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
+import { OrgSlackApps } from './OrgSlackApps';
 import { OrgProjectsTab } from './OrgProjectsTab';
 import { OrgRunnersTab } from './OrgRunnersTab';
 import { OrgSecurityTab } from '../mfa/OrgSecurityTab';
@@ -93,6 +97,7 @@ export function OrganizationAdminPage({
     'members',
     'projects',
     'runners',
+    'slack-apps',
     'teams',
     'tokens',
     'security',
@@ -312,7 +317,7 @@ export function OrganizationAdminPage({
         </div>
       )}
       <Tabs value={tab} onValueChange={setTab} className="gap-6">
-        <TabsList className="mb-1">
+        <TabsList className="mb-1 flex-wrap gap-y-0 max-sm:gap-x-4">
           <TabsTrigger value="members" className="gap-2">
             <Users className="size-4" />
             <span>Members & Invitations</span>
@@ -324,6 +329,12 @@ export function OrganizationAdminPage({
             <FolderKanban className="size-4" />
             <span>Projects</span>
           </TabsTrigger>
+          {hasProjectAdminScope && (
+            <TabsTrigger value="slack-apps" className="gap-2">
+              <MessageSquare className="size-4" />
+              <span>Slack apps</span>
+            </TabsTrigger>
+          )}
           {runnerStatus ? (
             <TabsTrigger value="runners" className="gap-2">
               <Server className="size-4" />
@@ -350,20 +361,28 @@ export function OrganizationAdminPage({
               {serviceTokens.length}
             </span>
           </TabsTrigger>
-          {isOwner ? (
-            <TabsTrigger value="security" className="gap-2">
-              <Lock className="size-4" />
-              <span>Security</span>
-            </TabsTrigger>
-          ) : null}
+          <TabsTrigger value="security" className="gap-2">
+            <Lock className="size-4" />
+            <span>Security</span>
+          </TabsTrigger>
           {me.data?.credential.kind === 'session' && (
-            <TabsTrigger value="audit">Audit log</TabsTrigger>
+            <TabsTrigger value="audit" className="gap-2">
+              <ScrollText className="size-4" />
+              <span>Audit log</span>
+            </TabsTrigger>
           )}
         </TabsList>
+        {hasProjectAdminScope && orgId && (
+          <TabsContent value="slack-apps" className="pt-3">
+            <OrgSlackApps org={orgId} projects={projects.data ?? []} />
+          </TabsContent>
+        )}
         {orgId && me.data?.credential.kind === 'session' && (
           <TabsContent value="audit">
             <OrganizationAudit
               org={orgId}
+              canReadApps={hasProjectAdminScope}
+              teams={teams}
               users={users}
               projects={projects.data ?? []}
               filters={search?.audit ?? {}}
@@ -696,8 +715,19 @@ export function OrganizationAdminPage({
           </FramedCard>
         </TabsContent>
 
-        <TabsContent value="security">
-          <OrgSecurityTab orgId={orgId} isOwner={isOwner} />
+        <TabsContent value="security" className="grid gap-4">
+          {orgId && (
+            <AgentActions
+              key={`agent-actions-${orgId}`}
+              org={orgId}
+              canChange={
+                isOwner &&
+                me.data?.credential.kind === 'session' &&
+                me.data.credential.actor_kind === 'human'
+              }
+            />
+          )}
+          {isOwner && <OrgSecurityTab orgId={orgId} isOwner={isOwner} />}
           {isOwner && orgId && me.data?.credential.kind === 'session' ? (
             <GitPublishPolicy key={orgId} org={orgId} />
           ) : null}
@@ -1017,6 +1047,11 @@ function TeamRow({
     <tr role="row">
       <td role="cell" data-label="Team">
         <p className="font-medium">{team.title}</p>
+        {team.agent_sponsor && (
+          <p className="text-xs text-fg-muted">
+            Created by an agent for {nameOf(team.agent_sponsor)}
+          </p>
+        )}
         <p className="font-mono text-xs text-fg-muted">{team.slug}</p>
       </td>
       <td role="cell" data-label="Members" className="max-md:col-span-full">

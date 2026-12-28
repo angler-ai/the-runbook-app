@@ -68,6 +68,7 @@ struct Environment {
 }
 #[derive(Debug)]
 pub(crate) struct CheckedScopes {
+    pub(crate) slack: Option<Arc<SlackEnvironments>>,
     environments: Vec<Environment>,
     scopes: Vec<LexicalScope>,
     sites: Vec<Site>,
@@ -399,6 +400,7 @@ fn check_inner(ir: &NormalizedRunbook, project: &DataSchema) -> Result<CheckedSc
     let var_type = arena.record(vars.clone(), "/spec/vars")?;
     roots.insert("vars".into(), field(var_type, true));
     let mut out = CheckedScopes {
+        slack: None,
         environments: vec![],
         scopes: vec![],
         sites: vec![],
@@ -475,11 +477,19 @@ fn check_inner(ir: &NormalizedRunbook, project: &DataSchema) -> Result<CheckedSc
             Expected::Any,
             None,
             None,
-            ir.report.is_some(),
+            ir.report.is_some() || !ir.triggers.slack.is_empty(),
         )?;
         if let Some(ty) = ty {
             output_fields.insert(name.clone(), ty);
         }
+    }
+    if !ir.triggers.slack.is_empty() {
+        out.slack = Some(Arc::new(slack_environments(
+            ir,
+            &mut arena,
+            &roots,
+            output_fields.clone(),
+        )?));
     }
     if let Some(report) = &ir.report {
         let outputs = arena.record(output_fields, "/spec/outputs")?;
@@ -841,4 +851,100 @@ impl CheckedScopes {
     pub(crate) fn initialization_order(&self) -> &[String] {
         &self.initialization_order
     }
+}
+
+fn slack_environments(
+    ir: &NormalizedRunbook,
+    arena: &mut Arena,
+    roots: &BTreeMap<String, FieldDecl>,
+    output_fields: BTreeMap<String, FieldDecl>,
+) -> Result<SlackEnvironments> {
+    let path = "/spec/triggers/slack";
+    let mut message = Arena::default();
+    let text = message.intern(TypeDef::String, path)?;
+    let boolean = message.intern(TypeDef::Bool, path)?;
+    let mut fields: BTreeMap<_, _> = [
+        "text",
+        "user",
+        "channel",
+        "channel_kind",
+        "ts",
+        "thread_ts",
+        "conversation",
+    ]
+    .into_iter()
+    .map(|n| (n.to_string(), field(text, true)))
+    .collect();
+    fields.insert("mentioned".into(), field(boolean, true));
+    let record = message.record(fields, path)?;
+    let message = message.environment(
+        &BTreeMap::from([("message".into(), field(record, true))]),
+        path,
+    )?;
+    // A worker takes partial snapshots while a run is active.
+    let mut partial = Arena::from_types(arena.types.clone());
+    for ty in &mut partial.types {
+        if let TypeDef::Record(fields) = ty {
+            for f in fields.values_mut() {
+                f.required = false;
+            }
+        }
+    }
+    let steps = partial.environment(
+        &BTreeMap::from([("steps".into(), roots["steps"].clone())]),
+        path,
+    )?;
+    let mut output_fields = output_fields;
+    for field in output_fields.values_mut() {
+        field.required = false;
+    }
+    let record = partial.record(output_fields, path)?;
+    let outputs = partial.environment(
+        &BTreeMap::from([("outputs".into(), field(record, true))]),
+        path,
+    )?;
+    for (i, t) in ir.triggers.slack.iter().enumerate() {
+        let p = format!("{path}/{i}");
+        for (key, value) in &t.inputs {
+            if let Some(v) = value.as_str() {
+                runbook_expr::check_template(v, &message)
+                    .map_err(|e| expr_error(e, &pointer(&pointer(&p, "inputs"), key)))?;
+            }
+        }
+        let at = pointer(&p, "reply");
+        let template =
+            runbook_expr::check_template(&t.reply, &outputs).map_err(|e| expr_error(e, &at))?;
+        if template.mode() == TemplateMode::WholeValue
+            && !matches!(
+                template
+                    .expressions()
+                    .next()
+                    .map(|e| e.expression.result_type()),
+                Some(ResultType::String)
+            )
+        {
+            return Err(error("spec.invalid_value", &at));
+        }
+        if let Some(w) = &t.working {
+            let at = pointer(&p, "working");
+            let template =
+                runbook_expr::check_template(w, &steps).map_err(|e| expr_error(e, &at))?;
+            if template.mode() != TemplateMode::WholeValue
+                || !matches!(
+                    template
+                        .expressions()
+                        .next()
+                        .map(|e| e.expression.result_type()),
+                    Some(ResultType::Bool)
+                )
+            {
+                return Err(error("spec.trigger_when_type", &at));
+            }
+        }
+    }
+    Ok(SlackEnvironments {
+        message,
+        outputs,
+        steps,
+    })
 }

@@ -30,6 +30,10 @@ core:
   trustedProxies: ""
   shutdownTimeoutSeconds: 25
   allowNewerSchema: false
+  # Allow features that 0.5.2 (V06) or 0.6.0 (V07) cannot read. Turn on only
+  # when you no longer need to roll back to that version.
+  enableV06Formats: false
+  enableV07Formats: false
   revision: ""
   resources:
     requests: {cpu: 100m, memory: 256Mi}

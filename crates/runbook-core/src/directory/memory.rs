@@ -57,6 +57,7 @@ impl Database {
                         org_id: c.org_id.clone(),
                         revision: 0,
                         security: Default::default(),
+                        agent_everyday_actions: false,
                         organization: OrganizationRecord {
                             id: c.org_id.clone(),
                             title: title.clone(),
@@ -77,6 +78,9 @@ impl Database {
                 .ok_or(DirectoryError::NotFound)?;
             match mutation {
                 DirectoryMutation::CreateOrganization { .. } => unreachable!(),
+                DirectoryMutation::SetAgentActions { enabled, .. } => {
+                    s.agent_everyday_actions = enabled
+                }
                 DirectoryMutation::SetOrgSecurity { policy, .. } => {
                     policy.validate()?;
                     s.security = policy;

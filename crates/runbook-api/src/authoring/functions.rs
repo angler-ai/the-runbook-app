@@ -216,7 +216,13 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             .map_err(|e| function_error(r, e))?;
         if route.path.ends_with("/test-runs") {
             use crate::executions::{DraftInvocation, ExecutionBackend};
-            if !matches!(principal, Principal::Human { .. }) {
+            if runbook_core::credentials::everyday_actor(
+                &credential,
+                &directory,
+                self.limits.v07_formats,
+            )
+            .is_none()
+            {
                 return Err(error(r, 403, "auth.forbidden"));
             }
             if !backends.v06_formats_enabled() {

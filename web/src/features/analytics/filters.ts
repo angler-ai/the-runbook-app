@@ -151,3 +151,16 @@ export function analyticsFilters({
     tz: filters.tz || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
   };
 }
+
+// UTC calendar coordinates avoid adding or losing days across daylight saving changes.
+export function bucketDates(filters: Range, monthly: boolean) {
+  const dates: string[] = [];
+  const cursor = new Date(filters.from);
+  if (monthly) cursor.setUTCDate(1);
+  while (cursor.getTime() <= Date.parse(filters.to)) {
+    dates.push(cursor.toISOString().slice(0, 10));
+    if (monthly) cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+    else cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return dates;
+}

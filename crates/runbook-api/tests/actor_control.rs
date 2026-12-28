@@ -145,6 +145,7 @@ async fn fixture() -> ActorService<
         .unwrap();
     }
     ActorService {
+        v07_formats: false,
         directory: d,
         credentials: c,
         backend: Fake::default(),

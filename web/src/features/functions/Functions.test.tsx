@@ -149,7 +149,7 @@ test('shows the Functions list and latest use count to readers', async () => {
   open(root, { writer: false });
   const list = await screen.findByRole('table', { name: 'Functions' });
   expect(within(list).getByText('Used by 1 published runbook')).toBeVisible();
-  expect(screen.queryByRole('button', { name: 'New function' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'From template' })).toBeNull();
 });
 
 test('lists each runbook step once per function version and links to its newest version', async () => {
@@ -184,9 +184,8 @@ test('lists each runbook step once per function version and links to its newest 
 test('shows the empty state and offers both templates to writers', async () => {
   open(root, { items: [] });
   expect(await screen.findByText('No functions yet')).toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: 'New function' }));
-  expect(screen.getByRole('link', { name: 'Python template' })).toBeVisible();
-  expect(screen.getByRole('link', { name: 'TypeScript template' })).toBeVisible();
+  expect(screen.getByRole('link', { name: 'New Python' })).toBeVisible();
+  expect(screen.getByRole('link', { name: 'New TypeScript' })).toBeVisible();
 });
 
 test('gates the direct route and navigation when the server omits the capability', async () => {
@@ -1051,4 +1050,21 @@ test('the legacy disabled error points to the current functions setting', () => 
   expect(functionError(new ApiError({ code: 'function.beta_disabled', status: 403 }))).toBe(
     'Enable functions in project settings.',
   );
+});
+
+test.each([
+  ['pagerduty_trigger', /Trigger a PagerDuty incident/],
+  ['pagerduty_resolve', /Resolve a PagerDuty incident/],
+  ['run_failed_page', /Page on failed runs/],
+] as const)('starts a reviewable %s library draft with a valid contract', async (name, label) => {
+  open(root, { items: [] });
+  fireEvent.keyDown(await screen.findByRole('button', { name: 'From template' }), { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: label }));
+  expect(await screen.findByRole('textbox', { name: /Function name/ })).toHaveValue(name);
+  const editor = await screen.findByRole('textbox', { name: 'python code' });
+  const { readContract } = await import('./contract');
+  expect(
+    readContract((editor as HTMLTextAreaElement).value, 'python')?.contract.connections,
+  ).toEqual(['pagerduty-events']);
+  expect(screen.getByRole('button', { name: 'Save version' })).toBeEnabled();
 });

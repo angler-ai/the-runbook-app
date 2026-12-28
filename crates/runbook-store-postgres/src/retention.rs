@@ -283,7 +283,8 @@ impl RunStore for PostgresExecutionStore {
                       LEFT JOIN runbook.analytics_due d USING(execution_id)
                       LEFT JOIN runbook.analytics_run a ON a.org_id=$3 AND a.execution_id=$1
                       WHERE x.execution_id=$1 AND (d.failures<$2 OR
-                        (d.execution_id IS NULL AND a.membership_sequence IS DISTINCT FROM a.sequence))",
+                        (d.execution_id IS NULL AND (a.membership_sequence IS DISTINCT FROM a.sequence
+                         OR EXISTS(SELECT FROM runbook.run_metric m WHERE m.role='pending' AND m.org_id=$3 AND m.execution_id=$1))))",
                       &[&id.as_str(), &crate::analytics::PARKED, &self.scope.org_id.as_str()]).await.map_err(db)?.is_some())
             {
                 return Err(StoreError::InvalidBatch("archive.not_current"));

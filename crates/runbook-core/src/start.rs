@@ -81,6 +81,7 @@ pub struct EvidenceCopy {
 /// the adapter with its store clock inside the transaction.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StartCommit {
+    pub has_metrics: bool,
     pub recovery: Option<std::rc::Rc<RecoveryFence>>,
     pub projection: ExecutionProjection,
     pub record: StartRecord,
@@ -142,7 +143,9 @@ pub const DEFAULT_UNCLAIMED_AFTER_MS: u64 = 30 * 60 * 1000;
 /// Whether a principal is a trigger (`webhook:…`, `schedule:…`) rather than
 /// a person or a service acting for one.
 pub fn started_by_trigger(principal: &str) -> bool {
-    principal.starts_with("webhook:") || principal.starts_with("schedule:")
+    principal.starts_with("webhook:")
+        || principal.starts_with("schedule:")
+        || principal.starts_with("slack:")
 }
 
 /// The limits a new run records: the caller's, with the stuck-run defaults
@@ -559,10 +562,14 @@ pub async fn prepare_snapshot_start(
         inputs: working.inputs.clone(),
         fields: working.fields.clone(),
         project_vars: working.project_vars.clone(),
-        title: Some(match runbook_engine::evaluate_execution_title(&working) {
-            Ok(Some(title)) => title,
-            _ => working.title.clone(),
-        }),
+        title: if command.created_by.starts_with("slack:") {
+            Some("Slack request".into())
+        } else {
+            Some(match runbook_engine::evaluate_execution_title(&working) {
+                Ok(Some(title)) => title,
+                _ => working.title.clone(),
+            })
+        },
         tags: {
             let mut tags = state.compiled().ir().execution.tags.clone();
             for tag in &command.tags {
@@ -603,6 +610,7 @@ pub async fn prepare_snapshot_start(
         admission: None, // filled by commit_start from the pooled result
     };
     let commit = StartCommit {
+        has_metrics: state.compiled().ir().metric_outputs().next().is_some(),
         recovery: None,
         record: StartRecord {
             draft_test: None,
@@ -778,6 +786,7 @@ where
             org_id: scope.org_id.clone(),
             revision: 0,
             security: Default::default(),
+            agent_everyday_actions: false,
             organization: crate::directory::OrganizationRecord {
                 id: scope.org_id.clone(),
                 title: String::new(),

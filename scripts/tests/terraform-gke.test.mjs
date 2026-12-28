@@ -411,6 +411,11 @@ run "runner" {
         { ...validations[position], expression: validations[position].expression.replace(/ && !has\(object\.spec\.priorityClassName\)$/, '') },
         { expression: sandboxCheck, message });
     }
+    // New local checks have no cluster resources of their own.
+    delete actual[index]['terraform_data.core_migration'];
+    delete actual[index]['terraform_data.runner_migration[0]'];
+    // The migration checks now read both terminal conditions outside the manifest.
+    resources['kubernetes_manifest.migration_job'].wait = [];
     const core = resources['kubernetes_deployment.runbook'].spec[0].template[0].spec[0];
     core.priority_class_name = control;
     Object.assign(core.security_context[0], { run_as_non_root: true, run_as_user: '10001', run_as_group: '10001' });
@@ -428,6 +433,7 @@ run "runner" {
         // and Terraform waits slightly longer.
         manifest.spec.activeDeadlineSeconds = 1800;
         resources[address].timeouts = [{ create: '35m', delete: null, update: '35m' }];
+        resources[address].wait = [];
       }
       const pod = manifest.spec.template.spec;
       if (!migration) pod.priorityClassName = control;

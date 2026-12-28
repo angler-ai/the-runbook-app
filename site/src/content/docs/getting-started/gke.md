@@ -19,10 +19,16 @@ Google Cloud:
 - blobs in PostgreSQL (`blob_store = "postgres"`, the default) or in a
   private GCS bucket (`blob_store = "gcs"`).
 
-You need Terraform 1.9 or newer, an authenticated `gcloud`, and a VPC
-network and subnetwork.
+You need Terraform 1.9+, Python 3.8+, `gcloud`, `gke-gcloud-auth-plugin`
+and a VPC network and subnetwork. Configure Application Default Credentials
+for the identity that can access the cluster. For local use, run
+`gcloud auth application-default login`.
 
 ## Upgrading the GKE module
+
+Terraform lets failed pods retry. When Kubernetes marks a core or runner
+migration Job failed, Terraform stops that rollout and prints the command
+to read its logs. Fix the cause, delete the failed Job and rerun the upgrade.
 
 ### Upgrade from 0.2.3 or earlier
 
@@ -79,7 +85,7 @@ runner gateway, use the normal upgrade procedure.
 ```sh
 REGION="us-central1"
 PROJECT="my-gcp-project"
-IMAGE="$REGION-docker.pkg.dev/$PROJECT/runbook/server:0.6.0"
+IMAGE="$REGION-docker.pkg.dev/$PROJECT/runbook/server:0.7.0"
 gcloud artifacts repositories create runbook --repository-format=docker \
   --location="$REGION" --project="$PROJECT"
 gcloud auth configure-docker "$REGION-docker.pkg.dev"
@@ -101,7 +107,7 @@ network            = "default"
 subnetwork         = "default"
 create_cluster     = false
 cluster_name       = "my-existing-cluster"
-image              = "us-central1-docker.pkg.dev/my-gcp-project/runbook/server:0.6.0"
+image              = "us-central1-docker.pkg.dev/my-gcp-project/runbook/server:0.7.0"
 app_domain         = "runbooks.example.com"
 usercontent_domain = "files.example-usercontent.com" # "" if uploads are off
 auth_methods       = "email"
@@ -117,7 +123,7 @@ terraform init -backend-config="bucket=my-terraform-state-bucket" \
   -backend-config="prefix=runbook/gcp-gke"
 ```
 
-To keep credentials out of new Terraform state and plans, set
+To keep application secrets out of new Terraform state and plans, set
 `manage_secret_values = false` and provision the named Kubernetes Secret
 before workloads start. To use Cloud SQL IAM database authentication,
 set `database_auth = "iam"` and grant the IAM database user the
@@ -125,6 +131,15 @@ migration privileges. See the [module README](https://github.com/angler-ai/the-r
 for the staged setup and upgrade steps. The module enables SQL deletion
 protection and ingress NetworkPolicies by default. It also pins the Cloud
 SQL Auth Proxy image and applies pod security settings.
+
+### Optional outage alerts
+
+Alerts are off by default. Once your public HTTPS address works, set
+`alert_notification_channels` to a list of Cloud Monitoring channel IDs
+such as `["projects/PROJECT/notificationChannels/123456789"]`. Monitoring
+alerts if multiple locations fail to reach `/health/ready` for five minutes
+or a runner process stops reporting uptime for 15 minutes. Incidents close
+on recovery.
 
 ## 3. Apply
 

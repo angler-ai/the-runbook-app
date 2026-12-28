@@ -129,3 +129,15 @@ fn triggers_are_checked() {
     ));
     assert_eq!(path, "/spec/triggers/webhook/0/inputs/service", "{code}");
 }
+
+#[test]
+fn existing_trigger_snapshot_digest() {
+    use sha2::{Digest, Sha256};
+    assert_eq!(
+        format!(
+            "{:x}",
+            Sha256::digest(compiled(&source(BOTH)).snapshot_bytes())
+        ),
+        "1aad189805b75138b4c65496cd50185d4d57eebd007125b75b788ab89ba7fd7e"
+    );
+}

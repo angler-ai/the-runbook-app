@@ -325,6 +325,7 @@ fn summary_with_special_characters_is_escaped_and_stripped() {
     );
 
     let doc = ExecutionDocumentView {
+        slack_feedback: None,
         trace_project: None,
         continuations: vec![],
         continuation_enabled: None,
@@ -400,6 +401,7 @@ fn summary_with_special_characters_is_escaped_and_stripped() {
 #[test]
 fn failures_and_skipped_counts_match() {
     let doc = ExecutionDocumentView {
+        slack_feedback: None,
         trace_project: None,
         continuations: vec![],
         continuation_enabled: None,
@@ -535,6 +537,7 @@ fn output_order_is_deterministic() {
     outputs.insert("gamma".into(), serde_json::json!([1, 2, 3]));
 
     let doc = ExecutionDocumentView {
+        slack_feedback: None,
         trace_project: None,
         continuations: vec![],
         continuation_enabled: None,

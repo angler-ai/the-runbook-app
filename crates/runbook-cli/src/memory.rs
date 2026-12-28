@@ -31,6 +31,8 @@ use std::io::{self, Read};
 
 #[derive(Subcommand, Debug)]
 pub enum MemoryCommands {
+    #[command(flatten)]
+    Control(crate::control::Memory),
     #[command(about = "Search a runbook's active memory")]
     Search(SearchArgs),
     #[command(
@@ -339,6 +341,7 @@ pub fn handle_memory(env: &Env, command: MemoryCommands) -> i32 {
     // an explicit token's) and may use the login.
     let login = || crate::auth::with_login(clone_env(env));
     let result = match command {
+        MemoryCommands::Control(c) => return c.0.run(&login()).unwrap_or_else(|e| e),
         MemoryCommands::Save(a) => save(env, &login(), a),
         MemoryCommands::Edit(a) => edit(env, &login(), a),
         MemoryCommands::History(a) => history(&login(), a),

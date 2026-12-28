@@ -69,6 +69,7 @@ fn snapshot(role: OrgRole, projects: &[(u8, ProjectRole)]) -> DirectorySnapshot 
         org_id: org(),
         revision: 1,
         security: Default::default(),
+        agent_everyday_actions: false,
         organization: OrganizationRecord {
             id: org(),
             title: "Org".into(),

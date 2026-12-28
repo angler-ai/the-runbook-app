@@ -956,13 +956,13 @@ spec:
 
 Triggers start runs on their own. Only the latest published version's
 triggers act, and an archived runbook's never do. Each kind takes at most
-16 entries, with IDs unique across both.
+16 entries, with IDs unique across all trigger kinds.
 
 ## spec.triggers
 type: object
 as: doc
 
-Schedules and webhook triggers.
+Schedules, webhooks and Slack triggers.
 
 ```yaml
 metadata: { id: nightly-sweep }
@@ -1228,6 +1228,242 @@ spec:
         dedupe: "${{ payload.deployment_id }}"
   steps:
     - id: verify
+```
+
+## spec.triggers.slack
+type: list
+as: doc
+
+Receive direct messages or mentions through an organization Slack app. Enable `RUNBOOK_ENABLE_V07_FORMATS=1` after upgrading all servers. Two published triggers cannot match the same app, event and channel.
+
+```yaml
+metadata: {id: helper}
+spec:
+  inputs: {question: {type: string}}
+  triggers:
+    slack:
+      - id: ask
+        app: help
+        on: [direct_message, mention]
+        reply: "${{ outputs.answer }}"
+  steps:
+    - id: triage
+      title: Check
+      outputs: {action: {type: string}}
+  outputs: {answer: "Done"}
+```
+
+## spec.triggers.slack[].id
+type: string
+as: doc
+
+Unique trigger name across all trigger kinds. Use up to 63 lowercase letters, digits and underscores, starting with a letter.
+
+```yaml
+metadata: {id: helper}
+spec:
+  inputs: {question: {type: string}}
+  triggers:
+    slack:
+      - id: ask
+        app: help
+        on: [direct_message, mention]
+        reply: "${{ outputs.answer }}"
+  steps:
+    - id: triage
+      title: Check
+      outputs: {action: {type: string}}
+  outputs: {answer: "Done"}
+```
+
+## spec.triggers.slack[].app
+type: string
+as: doc
+
+Slug from Organization settings → Slack apps. The app must be enabled for the project.
+
+```yaml
+metadata: {id: helper}
+spec:
+  inputs: {question: {type: string}}
+  triggers:
+    slack:
+      - id: ask
+        app: help
+        on: [direct_message, mention]
+        reply: "${{ outputs.answer }}"
+  steps:
+    - id: triage
+      title: Check
+      outputs: {action: {type: string}}
+  outputs: {answer: "Done"}
+```
+
+## spec.triggers.slack[].on
+type: list
+as: doc
+
+Choose `direct_message`, `mention` or both.
+
+```yaml
+metadata: {id: helper}
+spec:
+  inputs: {question: {type: string}}
+  triggers:
+    slack:
+      - id: ask
+        app: help
+        on: [direct_message, mention]
+        reply: "${{ outputs.answer }}"
+  steps:
+    - id: triage
+      title: Check
+      outputs: {action: {type: string}}
+  outputs: {answer: "Done"}
+```
+
+## spec.triggers.slack[].channels
+type: any or list
+as: doc
+
+Defaults to `any`. To restrict the trigger, list Slack channel IDs.
+
+```yaml
+metadata: {id: helper}
+spec:
+  inputs: {question: {type: string}}
+  triggers:
+    slack:
+      - id: ask
+        app: help
+        on: [direct_message, mention]
+        reply: "${{ outputs.answer }}"
+        channels: [C123, C456]
+  steps:
+    - id: triage
+      title: Check
+      outputs: {action: {type: string}}
+  outputs: {answer: "Done"}
+```
+
+## spec.triggers.slack[].user_groups
+type: list
+as: doc
+
+Allow full members of any of these Slack user groups. Omit the list or leave it empty for all full workspace members.
+
+```yaml
+metadata: {id: helper}
+spec:
+  inputs: {question: {type: string}}
+  triggers:
+    slack:
+      - id: ask
+        app: help
+        on: [direct_message, mention]
+        reply: "${{ outputs.answer }}"
+        user_groups: [S123]
+  steps:
+    - id: triage
+      title: Check
+      outputs: {action: {type: string}}
+  outputs: {answer: "Done"}
+```
+
+## spec.triggers.slack[].follow_ups
+type: boolean
+as: doc
+
+Off by default. Requires `mention` and app follow-ups. Allows messages without a mention in a followed thread. Slack sends all messages in channels the app belongs to.
+
+```yaml
+metadata: {id: helper}
+spec:
+  inputs: {question: {type: string}}
+  triggers:
+    slack:
+      - id: ask
+        app: help
+        on: [direct_message, mention]
+        reply: "${{ outputs.answer }}"
+        follow_ups: true
+  steps:
+    - id: triage
+      title: Check
+      outputs: {action: {type: string}}
+  outputs: {answer: "Done"}
+```
+
+## spec.triggers.slack[].inputs
+type: map
+as: doc
+
+Map declared inputs to literals or expressions over `message`. Fields are `text`, `user`, `channel`, `channel_kind`, `thread_ts`, `ts`, `conversation` and the boolean `mentioned`.
+
+```yaml
+metadata: {id: helper}
+spec:
+  inputs: {question: {type: string}}
+  triggers:
+    slack:
+      - id: ask
+        app: help
+        on: [direct_message, mention]
+        reply: "${{ outputs.answer }}"
+        inputs: {question: "${{ message.text }}"}
+  steps:
+    - id: triage
+      title: Check
+      outputs: {action: {type: string}}
+  outputs: {answer: "Done"}
+```
+
+## spec.triggers.slack[].reply
+type: string template
+as: doc
+
+Only runbook `outputs` are available. An empty or whitespace-only result posts nothing.
+
+```yaml
+metadata: {id: helper}
+spec:
+  inputs: {question: {type: string}}
+  triggers:
+    slack:
+      - id: ask
+        app: help
+        on: [direct_message, mention]
+        reply: "${{ outputs.answer }}"
+  steps:
+    - id: triage
+      title: Check
+      outputs: {action: {type: string}}
+  outputs: {answer: "Done"}
+```
+
+## spec.triggers.slack[].working
+type: boolean expression
+as: doc
+
+On unmentioned follow-ups, show the indicator once this expression over `steps` becomes true. Missing step data keeps it off.
+
+```yaml
+metadata: {id: helper}
+spec:
+  inputs: {question: {type: string}}
+  triggers:
+    slack:
+      - id: ask
+        app: help
+        on: [direct_message, mention]
+        reply: "${{ outputs.answer }}"
+        follow_ups: true
+        working: "${{ steps.triage.outputs.action == 'deep' }}"
+  steps:
+    - id: triage
+      title: Check
+      outputs: {action: {type: string}}
+  outputs: {answer: "Done"}
 ```
 
 # Steps: common keys
@@ -1501,6 +1737,54 @@ match is refused before anything is recorded. Later steps read
   outputs:
     error_rate: { type: number, required: true }
     sample_url: { type: url }
+```
+
+## spec.steps[].outputs.<name>.metric
+type: boolean or object
+as: step
+
+Use `metric: true` to chart a top-level step output in
+[Metrics](/concepts/run-metrics/). Choose `number`, `integer`, `duration`,
+`boolean` or `enum`. Omit the key or set it to `false` to stop tracking.
+Publishing a version with this key requires `RUNBOOK_ENABLE_V07_FORMATS=1`.
+
+Tracked values outlive run details. Never mark sensitive data. The compiler
+rejects credential-like names such as `password_length`. Numeric, duration
+and boolean outputs can measure token use, for example `tokens_used` and
+`input_tokens`. Enum names containing `token` are rejected.
+Durations use milliseconds. Integer values
+outside −9007199254740991 to 9007199254740991 are omitted to avoid rounding.
+
+```yaml
+- id: measure
+  outputs:
+    latency: { type: duration, metric: true }
+```
+
+## spec.steps[].outputs.<name>.metric.title
+type: string
+as: step
+
+An optional chart title of 1 to 80 characters. It defaults to the output
+name. Renaming the chart preserves its history.
+
+```yaml
+- id: measure
+  outputs:
+    size: { type: integer, metric: { title: Response size } }
+```
+
+## spec.steps[].outputs.<name>.metric.unit
+type: string
+as: step
+
+An optional label of 1 to 16 characters. Changing the unit starts a
+separate series. The label does not convert values.
+
+```yaml
+- id: measure
+  outputs:
+    size: { type: integer, metric: { unit: bytes } }
 ```
 
 ## spec.steps[].evidence

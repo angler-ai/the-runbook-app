@@ -110,6 +110,8 @@ pub struct AnalyticsRuns {
 }
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct AnalyticsRunEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slack_feedback: Option<crate::SlackFeedback>,
     pub title: String,
     pub runbook_title: String,
     pub started_at_ms: Option<i64>,

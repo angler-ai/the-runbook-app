@@ -127,6 +127,17 @@ impl PolicyCommand {
 
 #[derive(Subcommand, Debug)]
 pub(super) enum GroupCommand {
+    /// Create a runner group from a public JSON configuration file.
+    Create {
+        #[arg(long)]
+        file: PathBuf,
+    },
+    /// Remove a group.
+    Delete {
+        group: String,
+        #[arg(long, required = true)]
+        yes: bool,
+    },
     /// List runner groups.
     List,
     /// Show a runner group.
@@ -196,6 +207,19 @@ impl GroupCommand {
         let install = super::install(api, org, install)?;
         match self {
             Self::List => proxy(api, &install, "GET", "groups", None),
+            Self::Create { file } => {
+                let body = file_json(&file)?;
+                runbook_mcp::ops::check_runner_metadata("groups", &body)
+                    .map_err(|e| usage(e.to_string()))?;
+                proxy(api, &install, "POST", "groups", Some(&body))
+            }
+            Self::Delete { group, .. } => proxy(
+                api,
+                &install,
+                "DELETE",
+                &format!("groups/{}", segment(&group)?),
+                None,
+            ),
             Self::Get { group } => proxy(
                 api,
                 &install,

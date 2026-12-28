@@ -809,6 +809,13 @@ describe('the live execution graph', () => {
     expect(callout).toHaveTextContent('Taken over by Riley Chen from an agent.');
   });
 
+  it('shows Slack feedback without naming the voters', async () => {
+    const doc = waitingOnApproval();
+    doc.slack_feedback = { up: 2, down: 1 };
+    renderRun(`/x/${RUN_ID}`, () => doc);
+    expect(await screen.findByText('Slack feedback · 2 helpful · 1 unhelpful')).toBeVisible();
+  });
+
   it('folds undelivered notifications into a compact notice that can be dismissed', async () => {
     const doc = waitingOnApproval();
     doc.header.notifications_not_delivered = [

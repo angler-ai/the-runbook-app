@@ -8,9 +8,13 @@ use tokio_postgres::Client;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Index {
+    #[serde(skip)]
+    pub(crate) metrics: Vec<runbook_core::analytics::MetricDefinition>,
     title: String,
     schedules: Vec<(String, String, String)>,
     webhooks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) slack: Vec<SlackRoute>,
 }
 
 // Exclude input values, payloads and expressions.
@@ -19,7 +23,12 @@ pub(crate) fn index(source: &str) -> Option<Index> {
         .and_then(|spec| runbook_spec::normalize(&spec))
         .ok()?;
     Some(Index {
+        metrics: ir
+            .metric_outputs()
+            .filter_map(|(id, name, s)| runbook_core::analytics::MetricDefinition::new(id, name, s))
+            .collect(),
         title: ir.metadata.title,
+        slack: ir.triggers.slack.iter().map(SlackRoute::from).collect(),
         schedules: ir
             .triggers
             .schedule
@@ -56,14 +65,9 @@ pub(crate) async fn list(
         .query(
             "SELECT runbook_id,trigger_key,body FROM runbook.trigger_state
         WHERE org_id=$1 AND project_id=$2 AND runbook_id=ANY($3) AND body<>''
-        AND ($4 OR trigger_key LIKE 'schedule:%') AND ($5::text IS NULL OR trigger_key=$5)",
-            &[
-                &org,
-                &project,
-                &ids,
-                &slug.is_some(),
-                &changed.map(|x| format!("schedule:{}", x.1)),
-            ],
+        AND ($4 OR trigger_key LIKE 'schedule:%' OR trigger_key LIKE 'slack:%')
+        AND ($5::text IS NULL OR split_part(trigger_key,':',2)=$5)",
+            &[&org, &project, &ids, &slug.is_some(), &changed.map(|x| x.1)],
         )
         .await
         .map_err(db)?
@@ -104,18 +108,29 @@ pub(crate) async fn list(
         let schedules = meta
             .schedules
             .into_iter()
-            .map(|(id, cron, tz)| (id, Some(cron), Some(tz)));
+            .map(|(id, cron, tz)| (id, Some(cron), Some(tz), false));
         let webhooks = meta
             .webhooks
             .into_iter()
             .filter(|_| slug.is_some())
-            .map(|id| (id, None, None));
-        for (id, cron, timezone) in schedules.chain(webhooks) {
+            .map(|id| (id, None, None, false));
+        let slack = meta
+            .slack
+            .into_iter()
+            .filter(|r| !r.id.is_empty() && (slug.is_some() || changed.is_some()))
+            .map(|r| (r.id, None, None, true));
+        for (id, cron, timezone, is_slack) in schedules.chain(webhooks).chain(slack) {
             if changed.is_some_and(|(_, key)| key != id) {
                 continue;
             }
             let schedule = cron.is_some();
-            let kind = if schedule { "schedule" } else { "webhook" };
+            let kind = if schedule {
+                "schedule"
+            } else if is_slack {
+                "slack"
+            } else {
+                "webhook"
+            };
             let state = states
                 .remove(&(rb.clone(), format!("{kind}:{id}")))
                 .unwrap_or_default();
@@ -131,6 +146,7 @@ pub(crate) async fn list(
                 slug: row.get(1),
                 trigger_id: id,
                 schedule,
+                slack: is_slack.then_some(true),
                 cron,
                 timezone,
                 next_at_ms: None,
@@ -142,4 +158,167 @@ pub(crate) async fn list(
         }
     }
     Ok(items)
+}
+
+use runbook_model::{OrganizationId, RunbookId};
+use runbook_spec::ir::{SlackOn, SlackTrigger};
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct SlackRoute {
+    #[serde(default)]
+    id: String,
+    app: String,
+    on: std::collections::BTreeSet<SlackOn>,
+    channels: Option<Vec<String>>,
+    follow_ups: bool,
+}
+impl From<&SlackTrigger> for SlackRoute {
+    fn from(t: &SlackTrigger) -> Self {
+        Self {
+            id: t.id.clone(),
+            app: t.app.clone(),
+            on: t.on.clone(),
+            channels: t.channels.clone(),
+            follow_ups: t.follow_ups,
+        }
+    }
+}
+impl SlackRoute {
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
+        self.app == other.app
+            && !self.on.is_disjoint(&other.on)
+            && match (&self.channels, &other.channels) {
+                (Some(a), Some(b)) => a.iter().any(|id| b.contains(id)),
+                _ => true,
+            }
+    }
+    pub(crate) fn matches_message(&self, slug: &str, m: &runbook_engine::SlackMessage) -> bool {
+        self.uses(slug)
+            && self.on.contains(if m.channel_kind == "im" {
+                &SlackOn::DirectMessage
+            } else {
+                &SlackOn::Mention
+            })
+            && self
+                .channels
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&m.channel))
+    }
+    pub(crate) fn follows(&self) -> bool {
+        self.follow_ups
+    }
+    pub(crate) fn uses(&self, slug: &str) -> bool {
+        self.app == slug
+    }
+}
+
+/// The lock and read are separate statements so READ COMMITTED observes
+/// a competing publisher's commit after waiting, even across projects.
+pub(crate) async fn lock_slack(c: &Client, org: &OrganizationId) -> Result<(), StoreError> {
+    c.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+        &[&format!("slack-apps/{org}")],
+    )
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+pub(crate) async fn slack_users(
+    c: &Client,
+    org: &OrganizationId,
+    except: Option<&RunbookId>,
+    matches: impl Fn(&SlackRoute) -> bool,
+) -> Result<Vec<(runbook_model::ProjectId, String)>, StoreError> {
+    let rows = c
+        .query(
+            "SELECT DISTINCT ON (r.runbook_id) r.project_id,r.slug,v.trigger_index
+ FROM runbook.runbook r JOIN runbook.runbook_version v USING(org_id,project_id,runbook_id)
+ WHERE r.org_id=$1 AND NOT r.archived AND v.number IS NOT NULL AND r.runbook_id IS DISTINCT FROM $2
+ ORDER BY r.runbook_id,v.number DESC",
+            &[&org.as_str(), &except.map(RunbookId::as_str)],
+        )
+        .await
+        .map_err(db)?;
+    let mut out = vec![];
+    for row in rows {
+        if let Some(body) = row.get::<_, Option<&str>>(2)
+            && decode::<Index>(body)?.slack.iter().any(&matches)
+        {
+            out.push((
+                row.get::<_, &str>(0)
+                    .parse()
+                    .map_err(|_| StoreError::Backend("catalog.invalid_project"))?,
+                row.get(1),
+            ));
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) async fn check_slack(
+    c: &Client,
+    scope: &TenantScope,
+    id: &RunbookId,
+    routes: &[SlackRoute],
+) -> Result<(), StoreError> {
+    lock_slack(c, &scope.org_id).await?;
+    for route in routes {
+        let allowed = c
+            .query_opt(
+                "SELECT 1 FROM runbook.slack_app
+             WHERE org_id=$1 AND slug=$2 AND NOT disabled
+             AND (projects IS NULL OR $3=ANY(projects)) AND (NOT $4 OR follow_ups)",
+                &[
+                    &scope.org_id.as_str(),
+                    &route.app,
+                    &scope.project_id.as_str(),
+                    &route.follow_ups,
+                ],
+            )
+            .await
+            .map_err(db)?;
+        if allowed.is_none() {
+            return Err(StoreError::InvalidBatch("slack_app.unavailable"));
+        }
+    }
+    if !slack_users(c, &scope.org_id, Some(id), |r| {
+        routes.iter().any(|other| r.overlaps(other))
+    })
+    .await?
+    .is_empty()
+    {
+        return Err(StoreError::InvalidBatch("slack_trigger.overlap"));
+    }
+    Ok(())
+}
+
+/// Caller holds the runbook lock, so a concurrent publish cannot change the
+/// version being restored. check_slack fences app deletion and other routes.
+pub(crate) async fn check_restore(
+    c: &Client,
+    scope: &TenantScope,
+    id: &RunbookId,
+) -> Result<(), StoreError> {
+    let row = c
+        .query_opt(
+            "SELECT trigger_index FROM runbook.runbook_version
+         WHERE org_id=$1 AND project_id=$2 AND runbook_id=$3 AND number IS NOT NULL
+         ORDER BY number DESC LIMIT 1",
+            &[
+                &scope.org_id.as_str(),
+                &scope.project_id.as_str(),
+                &id.as_str(),
+            ],
+        )
+        .await
+        .map_err(db)?;
+    if let Some(row) = row
+        && let Some(body) = row.get::<_, Option<&str>>(0)
+        && let routes = decode::<Index>(body)?.slack
+        && !routes.is_empty()
+    {
+        check_slack(c, scope, id, &routes).await?;
+    }
+    Ok(())
 }

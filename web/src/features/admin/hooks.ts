@@ -466,3 +466,12 @@ export function useSetProjectArchived(orgId: string | undefined) {
     },
   });
 }
+
+export function useSlackApps(org: string, enabled = true) {
+  return useQuery({
+    queryKey: ['slack-apps', org],
+    enabled,
+    queryFn: async () =>
+      (await api.GET('/v1/orgs/{org}/slack-apps', { params: { path: { org } } })).data!.items,
+  });
+}

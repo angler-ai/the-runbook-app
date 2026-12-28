@@ -177,6 +177,9 @@ fn schema_source(s: &DataSchema) -> Value {
         DataType::Email => "email",
         DataType::User => "user",
     };
+    if let Some(metric) = &s.metric {
+        m.insert("metric".into(), serde_json::json!(metric));
+    }
     m.insert("type".into(), text(name));
     m.insert("required".into(), s.required.into());
     if let DefaultValue::Value(v) = &s.default {
@@ -200,6 +203,9 @@ fn schema_source(s: &DataSchema) -> Value {
     Value::Object(m)
 }
 pub(crate) fn project_source(schema: &DataSchema) -> Result<Value, Vec<Diagnostic>> {
+    declarations_source(schema, false)
+}
+fn declarations_source(schema: &DataSchema, outputs: bool) -> Result<Value, Vec<Diagnostic>> {
     schema_bound(schema)?;
     let DataType::Object { properties } = &schema.kind else {
         return Err(invalid("spec.invalid_schema"));
@@ -210,7 +216,12 @@ pub(crate) fn project_source(schema: &DataSchema) -> Result<Value, Vec<Diagnosti
             .map(|(k, v)| (k.clone(), schema_source(v)))
             .collect(),
     );
-    if crate::parse_declarations(&value)? != *schema {
+    let parsed = if outputs {
+        crate::schema::step_outputs(&value)?
+    } else {
+        crate::parse_declarations(&value)?
+    };
+    if parsed != *schema {
         return Err(invalid("spec.invalid_schema"));
     }
     Ok(value)
@@ -259,7 +270,7 @@ fn node_source(n: &Node) -> Result<Value, Vec<Diagnostic>> {
                 m.insert("run".into(), Value::Object(run));
                 m.insert("retry".into(), retry(&t.retry));
                 m.insert("with".into(), data(&t.parameters));
-                m.insert("outputs".into(), project_source(&t.outputs)?);
+                m.insert("outputs".into(), declarations_source(&t.outputs, true)?);
                 m.insert("destructive".into(), t.destructive.into());
                 m.insert("connections".into(), strings(&step.connections));
                 optional(&mut m, "environment", &step.environment);
@@ -313,7 +324,7 @@ fn node_source(n: &Node) -> Result<Value, Vec<Diagnostic>> {
             ] {
                 m.insert(k.into(), v.into());
             }
-            m.insert("outputs".into(), project_source(&t.outputs)?);
+            m.insert("outputs".into(), declarations_source(&t.outputs, true)?);
             let kinds = |v: &[EvidenceKind]| {
                 Value::Array(
                     v.iter()
@@ -557,7 +568,7 @@ fn node_source(n: &Node) -> Result<Value, Vec<Diagnostic>> {
                 v.insert("version".into(), version.into());
             }
             v.insert("with".into(), data(&c.with));
-            v.insert("outputs".into(), project_source(&c.outputs)?);
+            v.insert("outputs".into(), declarations_source(&c.outputs, true)?);
             m.insert("call".into(), Value::Object(v));
         }
         NodeKind::End(e) => {
@@ -770,6 +781,12 @@ pub(crate) fn validate_ir(mut ir: NormalizedRunbook) -> Result<NormalizedRunbook
                 list.push(Value::Object(m));
             }
             triggers.insert("webhook".into(), Value::Array(list));
+        }
+        if !ir.triggers.slack.is_empty() {
+            triggers.insert(
+                "slack".into(),
+                Value::Array(ir.triggers.slack.iter().map(|t| t.source()).collect()),
+            );
         }
         spec.insert("triggers".into(), Value::Object(triggers));
     }

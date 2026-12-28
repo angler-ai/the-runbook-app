@@ -7,6 +7,7 @@ use crate::render::{Outcome, render, split};
 use serde_json::{Value, json};
 
 mod admin;
+pub(crate) mod control;
 mod runner_config;
 
 const EXE_ID: &str = "^exe_[0-7][0-9A-HJKMNP-TV-Z]{25}$";
@@ -424,6 +425,7 @@ pub fn definitions() -> Vec<Value> {
         ),
     ];
     definitions.extend(admin::definitions());
+    definitions.extend(control::definitions());
     definitions.extend(runner_definitions());
     definitions.extend(runner_config::definitions());
     definitions
@@ -626,6 +628,7 @@ pub async fn call<B: AsyncBackend + ?Sized>(
         key: a.opt("idempotency_key").map(str::to_owned),
     };
     let result = match name {
+        name if control::handles(name) => control::call(b,name,&a,&mut keys).await,
         "runner_status" => runner_status(b, &a).await,
         "connect_runner_credential" | "reconnect_runner_credential" => Err(BackendError::Usage(
             "OAuth connect requires a browser session. Use Settings or runbook runner credential connect.".into(),
@@ -680,9 +683,30 @@ pub async fn call<B: AsyncBackend + ?Sized>(
     };
     let outcome = match result {
         Ok(outcome) => outcome,
-        Err(e) => error_outcome(name, &a, &e, keys.key),
+        Err(e) => {
+            let mut outcome = error_outcome(name, &a, &e, keys.key);
+            if e.status() == Some(403) && !control::restricted(name) {
+                let page = if name.contains("runner") {
+                    Some(("/runner", "a runner administrator"))
+                } else if matches!(
+                    name,
+                    "list_invitations" | "create_team" | "create_project" | "update_project"
+                ) {
+                    Some(("/settings/organization", "an organization owner or admin"))
+                } else if e.code() == Some("auth.browser_session_required") {
+                    Some(("/home", "an authorized person"))
+                } else {
+                    None
+                };
+                if let Some((page, who)) = page {
+                    let host = b.web_origin().unwrap_or_default();
+                    outcome.hint = Some(format!("Ask {who} to use the browser at {host}{page}."));
+                }
+            }
+            outcome
+        }
     };
-    render(b, outcome)
+    render(b, control::protect(name, outcome))
 }
 
 /// The arguments' problems against the tool's input schema (CF7: the

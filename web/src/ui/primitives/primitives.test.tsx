@@ -170,7 +170,7 @@ describe('DropdownMenu', () => {
   });
 });
 
-it('keeps a strong border on icon-only secondary buttons', () => {
+it('gives icon-only secondary buttons the same border as other secondary buttons', () => {
   render(
     <>
       <Button variant="secondary">Export</Button>
@@ -178,7 +178,7 @@ it('keeps a strong border on icon-only secondary buttons', () => {
     </>,
   );
   expect(screen.getByRole('button', { name: 'Export' })).toHaveClass('border-edge', 'shadow-card');
-  expect(screen.getByRole('button', { name: 'Download' })).toHaveClass('border-border-input');
+  expect(screen.getByRole('button', { name: 'Download' })).toHaveClass('border-edge');
 });
 
 it('matches text field and native and custom select typography and heights', () => {
@@ -197,6 +197,7 @@ it('matches text field and native and custom select typography and heights', () 
       'sm:h-[34px]',
       'font-normal',
       'text-base',
-      'border-border-input',
+      'border-edge',
+      'shadow-card',
     );
 });

@@ -22,6 +22,8 @@ mod proposals;
 
 #[derive(Subcommand, Debug)]
 pub enum SyncCommands {
+    #[command(flatten)]
+    Control(crate::control::Sync),
     #[command(about = "Submit a folder of runbook sources as one batch from CI")]
     Push(SyncPushArgs),
     #[command(
@@ -112,6 +114,7 @@ pub struct SyncPullArgs {
 
 pub fn handle(env: &Env, command: SyncCommands) -> i32 {
     match command {
+        SyncCommands::Control(c) => c.0.run(env).unwrap_or_else(|e| e),
         SyncCommands::Push(a) => push(env, a).unwrap_or_else(|e| e),
         SyncCommands::Pull(a) => pull(env, a).unwrap_or_else(|e| e),
         SyncCommands::Proposals(a) => proposals::run(env, a).unwrap_or_else(|e| e),

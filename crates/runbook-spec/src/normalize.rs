@@ -187,7 +187,7 @@ fn pointer(parent: &str, key: &str) -> String {
     format!("{parent}/{}", key.replace('~', "~0").replace('/', "~1"))
 }
 
-pub(crate) fn parse_duration_millis(text: &str) -> Option<u64> {
+pub fn parse_duration_millis(text: &str) -> Option<u64> {
     let mut rest = text;
     let mut total = 0u64;
     while !rest.is_empty() {
@@ -237,6 +237,15 @@ fn empty_schema() -> crate::DataSchema {
 }
 /// LANG9b: the most schedules, and the most webhooks, one runbook declares.
 pub const MAX_TRIGGERS: usize = 16;
+pub fn valid_slack_slug(s: &str) -> bool {
+    s.len() <= 63
+        && s.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
 /// LANG9: the follow-up keys a task or wait may carry.
 const FOLLOWUP_KEYS: [&str; 4] = [
     "remind_after",
@@ -434,9 +443,13 @@ impl Reader<'_> {
             return Ok(empty_schema());
         };
         let base = pointer(path, key);
-        let declarations = if key == "inputs" && path.ends_with("/run")
-            || key == "outputs" && map.contains_key("run")
-        {
+        let declarations = if key == "outputs" && !path.ends_with("/wait") {
+            if map.contains_key("run") {
+                crate::schema::step_outputs(value)
+            } else {
+                crate::schema::step_outputs(&declarations_without_extensions(value))
+            }
+        } else if key == "inputs" && path.ends_with("/run") {
             crate::parse_declarations(value)
         } else {
             crate::parse_declarations(&declarations_without_extensions(value))
@@ -1131,7 +1144,7 @@ impl Reader<'_> {
         let path = "/spec/triggers";
         let m = self.object(value, path)?;
         for key in m.keys() {
-            if !matches!(key.as_str(), "schedule" | "webhook") && !key.starts_with("x-") {
+            if !matches!(key.as_str(), "schedule" | "webhook" | "slack") && !key.starts_with("x-") {
                 return Err(self.err("spec.unknown_key", &pointer(path, key)));
             }
         }
@@ -1261,7 +1274,104 @@ impl Reader<'_> {
                 dedupe: self.optional_string(map, "dedupe", &p)?,
             });
         }
-        Ok(Triggers { schedule, webhook })
+        let mut slack = vec![];
+        for (p, map) in entries("slack")? {
+            allowed(
+                map,
+                &p,
+                &[
+                    "id",
+                    "app",
+                    "on",
+                    "channels",
+                    "user_groups",
+                    "follow_ups",
+                    "inputs",
+                    "reply",
+                    "working",
+                ],
+            )?;
+            let invalid = |k| self.err("spec.invalid_value", &pointer(&p, k));
+            let app = self.required_string(map, "app", &p)?;
+            if !valid_slack_slug(&app) {
+                return Err(invalid("app"));
+            }
+            let events = self.strings(self.required(map, "on", &p)?, &pointer(&p, "on"))?;
+            let mut on = BTreeSet::new();
+            for e in events {
+                let event = match e.as_str() {
+                    "mention" => SlackOn::Mention,
+                    "direct_message" => SlackOn::DirectMessage,
+                    _ => return Err(invalid("on")),
+                };
+                if !on.insert(event) {
+                    return Err(invalid("on"));
+                }
+            }
+            if on.is_empty() {
+                return Err(invalid("on"));
+            }
+            let follow_ups = self.boolean(map, "follow_ups", &p, false)?;
+            if follow_ups && !on.contains(&SlackOn::Mention) {
+                return Err(invalid("follow_ups"));
+            }
+            let ids = |key| -> Result<Vec<String>> {
+                let values = self.optional_strings(map, key, &p)?;
+                if values.len() > 256
+                    || values.iter().any(|s| {
+                        s.is_empty()
+                            || s.len() > 64
+                            || !s
+                                .bytes()
+                                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                    })
+                {
+                    return Err(invalid(key));
+                }
+                Ok(values)
+            };
+            let channels = match map.get("channels") {
+                None => None,
+                Some(v) if v == "any" => None,
+                _ => {
+                    let ids = ids("channels")?;
+                    if ids.is_empty() {
+                        return Err(invalid("channels"));
+                    }
+                    Some(ids)
+                }
+            };
+            let inputs_map = match map.get("inputs") {
+                None => BTreeMap::new(),
+                Some(v) => self
+                    .object(v, &pointer(&p, "inputs"))?
+                    .clone()
+                    .into_iter()
+                    .collect(),
+            };
+            self.trigger_inputs(inputs, &inputs_map, &pointer(&p, "inputs"), false)?;
+            let trigger = SlackTrigger {
+                id: self.required_string(map, "id", &p)?,
+                app,
+                on,
+                channels,
+                user_groups: ids("user_groups")?,
+                follow_ups,
+                inputs: inputs_map,
+                reply: self.required_string(map, "reply", &p)?,
+                working: self.optional_string(map, "working", &p)?,
+                environments: None,
+            };
+            if slack.iter().any(|other| trigger.overlaps(other)) {
+                return Err(self.err("slack_trigger.overlap", &pointer(&p, "on")));
+            }
+            slack.push(trigger);
+        }
+        Ok(Triggers {
+            schedule,
+            webhook,
+            slack,
+        })
     }
     /// A trigger's inputs name declared inputs; literal values match their
     /// types; with `complete`, every required input without a default is
@@ -1822,6 +1932,14 @@ impl Reader<'_> {
         let mut outputs = self.data_map(body, "outputs", "/spec")?;
         let mut optional = BTreeSet::new();
         for (name, value) in &mut outputs {
+            if value.get("metric").is_some()
+                && (value.get("value").is_some() || value.get("type").is_some())
+            {
+                return Err(self.err(
+                    "spec.unknown_key",
+                    &pointer(&pointer("/spec/outputs", name), "metric"),
+                ));
+            }
             if let Some(required) = output_declaration(value) {
                 if !required {
                     optional.insert(name.clone());
