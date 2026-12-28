@@ -26,6 +26,7 @@ type Props = {
   runbooks: { runbook_id: string; slug: string; title?: string | null }[];
 };
 const missing = 'Not recorded';
+const filterClass = selectClass + ' max-w-full sm:w-auto';
 const version = (n?: number | null) => (n == null ? 'Draft' : 'v' + n);
 const duration = (ms: number) => (ms < 1000 ? ms.toLocaleString() + ' ms' : formatDuration(ms));
 const rate = (n: number) =>
@@ -224,7 +225,7 @@ export function FunctionRuns({ project: p, projectRef, name, versions, runbooks 
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="mr-auto font-semibold">Runs by version</h2>
         <select
-          className={selectClass}
+          className={filterClass}
           aria-label="Time range"
           value={filters.range}
           onChange={(e) => update('runRange', e.target.value)}
@@ -234,7 +235,7 @@ export function FunctionRuns({ project: p, projectRef, name, versions, runbooks 
           <option value="30d">Last 30 days</option>
         </select>
         <select
-          className={selectClass}
+          className={filterClass}
           aria-label="Run status"
           value={filters.status ?? ''}
           onChange={(e) => update('runStatus', e.target.value)}
@@ -247,7 +248,7 @@ export function FunctionRuns({ project: p, projectRef, name, versions, runbooks 
           ))}
         </select>
         <select
-          className={selectClass}
+          className={filterClass}
           aria-label="Run version"
           value={filters.version ?? ''}
           onChange={(e) => update('runVersion', e.target.value)}
@@ -266,7 +267,7 @@ export function FunctionRuns({ project: p, projectRef, name, versions, runbooks 
           ))}
         </select>
         <select
-          className={selectClass + ' max-w-full'}
+          className={filterClass}
           aria-label="Runbook"
           value={filters.runbook ?? ''}
           onChange={(e) => update('runbook', e.target.value)}
