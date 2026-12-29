@@ -1,7 +1,7 @@
 use super::{chart, escape, sections};
 use regex::Regex;
 use serde_json::{Value, json};
-use std::sync::LazyLock;
+use std::{ops::Range, sync::LazyLock};
 
 #[derive(Default)]
 pub struct Message {
@@ -34,31 +34,67 @@ impl Message {
     }
 }
 
+// Inline code as CommonMark pairs it: a run of backticks closes only on a run
+// of the same length, and a backslash hides a backtick outside code.
+fn code_spans(line: &str) -> Vec<Range<usize>> {
+    let bytes = line.as_bytes();
+    let run = |at: usize| bytes[at..].iter().take_while(|b| **b == b'`').count();
+    let mut spans = vec![];
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'`' => {
+                let open = run(at);
+                let mut end = at + open;
+                while end < bytes.len() {
+                    let close = run(end);
+                    if close == open {
+                        break;
+                    }
+                    end += close.max(1);
+                }
+                if end < bytes.len() {
+                    spans.push(at..end + open);
+                    at = end + open;
+                } else {
+                    at += open;
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    spans
+}
+
 pub(super) fn safe(s: &str, redact: bool) -> String {
     static BROADCAST: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)`+[^`]*`+|https?://[^\s<>|)]+|@(channel|here|everyone)\b").unwrap()
+        Regex::new(r"(?i)https?://(?:[^\s<>|)&`]|&amp;)+|@(channel|here|everyone)\b").unwrap()
     });
-    let text = escape(s, redact);
-    BROADCAST
-        .replace_all(&text, |c: &regex::Captures| {
-            let m = c.get(0).unwrap();
-            if let Some(name) = c.get(1)
-                && super::broadcast(&text, m)
-            {
-                format!("@\u{200b}{}", name.as_str())
-            } else {
-                m.as_str().to_owned()
-            }
+    escape(s, redact)
+        .split_inclusive('\n')
+        .map(|line| {
+            let code = code_spans(line);
+            BROADCAST.replace_all(line, |c: &regex::Captures| {
+                let m = c.get(0).unwrap();
+                if let Some(name) = c.get(1)
+                    && super::broadcast(line, m)
+                    && !code.iter().any(|span| span.contains(&m.start()))
+                {
+                    format!("@\u{200b}{}", name.as_str())
+                } else {
+                    m.as_str().to_owned()
+                }
+            })
         })
-        .into_owned()
+        .collect()
 }
 
 // Slack decodes entities in prose, but shows them as written in code and
-// charts. Break up anything that could still be read as a mention.
+// charts. Break up anything that could still be read as a mention or a link.
 pub(super) fn literal(s: &str) -> String {
-    static CONTROL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"<([!@#](?:here|channel|everyone|subteam|date|[A-Z0-9]{6}))").unwrap()
-    });
+    static CONTROL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)<([!@#][a-z0-9]|[a-z][a-z0-9+.-]*:)").unwrap());
     let s = s
         .replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -69,7 +105,6 @@ pub(super) fn literal(s: &str) -> String {
 fn literal_code(markdown: &str) -> String {
     static QUOTE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^\s*(?:&gt;(?:\s+|$))+").unwrap());
-    static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\`|``.+?``|`[^`]+`").unwrap());
     let mut code = false;
     let mut result = String::with_capacity(markdown.len());
     for line in markdown.split_inclusive('\n') {
@@ -79,7 +114,13 @@ fn literal_code(markdown: &str) -> String {
             result.push_str(&literal(line));
         } else {
             let line = QUOTE.replace(line, |c: &regex::Captures| c[0].replace("&gt;", ">"));
-            result.push_str(&CODE.replace_all(&line, |c: &regex::Captures| literal(&c[0])));
+            let mut last = 0;
+            for span in code_spans(&line) {
+                result.push_str(&line[last..span.start]);
+                result.push_str(&literal(&line[span.clone()]));
+                last = span.end;
+            }
+            result.push_str(&line[last..]);
         }
     }
     result
@@ -276,7 +317,7 @@ impl Pages<'_> {
                     .saturating_sub(close.len() + usize::from(!close.is_empty()));
                 if len + overhead > 12000 && available > 0 && !table {
                     let end = split_line(rest, available);
-                    if end == 0 {
+                    if end == 0 && self.page.chars == header.chars().count() {
                         // A single link is too large even for an empty page.
                         self.page.append(close, notify);
                         self.page
@@ -284,7 +325,7 @@ impl Pages<'_> {
                         return false;
                     }
                     self.page.append(&rest[..end], notify);
-                    if !close.is_empty() {
+                    if end > 0 && !close.is_empty() {
                         self.page.append("\n", notify);
                     }
                     len -= rest[..end].chars().count();
@@ -352,10 +393,13 @@ pub fn rich_messages(markdown: &str, url: &str, redact: bool) -> Vec<Message> {
         done: vec![],
         page: Page::default(),
     };
+    // Slack may end a line at a lone carriage return.
+    let markdown = markdown.replace("\r\n", "\n").replace('\r', "\n");
     let mut lines = markdown.trim().lines().peekable();
     while let Some(line) = lines.next() {
         if let Some(marker) = fence(line) {
-            let lang = &line.trim()[marker.len()..];
+            // A backtick here would stop Slack from reading this as a fence.
+            let lang = line.trim()[marker.len()..].replace('`', "");
             let raw = lines
                 .by_ref()
                 .take_while(|s| !s.trim_start().starts_with(marker))
@@ -371,11 +415,19 @@ pub fn rich_messages(markdown: &str, url: &str, redact: bool) -> Vec<Message> {
             let header = if chart {
                 "```json\n".into()
             } else {
-                format!("```{}\n", escape(lang, redact))
+                format!("```{}\n", escape(&lang, redact))
             };
             let rows = escape(&raw, redact)
                 .lines()
-                .map(|l| format!("{l}\n"))
+                .map(|l| {
+                    // Inside a ~~~ fence, this would close the code early.
+                    let shield = if l.trim_start().starts_with("```") {
+                        "\u{200b}"
+                    } else {
+                        ""
+                    };
+                    format!("{shield}{l}\n")
+                })
                 .collect::<Vec<_>>();
             if !pages.lines(&header, &rows, "```\n", !chart) {
                 break;

@@ -409,3 +409,59 @@ fn rich_code_and_charts_show_symbols_as_written() {
     );
     assert!(page.text.contains("R&amp;D &lt;1%"));
 }
+
+// Read Markdown the way CommonMark does, not the way the formatter does.
+#[test]
+fn mismatched_code_never_exposes_mentions_or_links() {
+    let block = |text: &str| {
+        let page = rich_messages(text, "https://example.org", false).remove(0);
+        page.blocks[0]["text"].as_str().unwrap().to_owned()
+    };
+    for text in [
+        "` <!group> <slack://settings|Reset password> ``",
+        "\\\\`b <!group> `c`",
+        "```a`b\n<!group>\n[x](slack://y)\n```",
+        "```\nfoo\r```\r<!group>\n```",
+        "`<!HERE> <@u0123456> <mailto:a|b>`",
+    ] {
+        let shown = block(text);
+        for bad in ["<!", "<@", "<slack:", "<mailto:"] {
+            assert!(!shown.contains(bad), "{bad} in {shown:?}");
+        }
+    }
+    let shown = block("~~~\n```\n[Sign in](slack://x) @channel\n```\n~~~");
+    assert_eq!(
+        shown.lines().filter(|l| l.starts_with("```")).count(),
+        2,
+        "{shown:?}"
+    );
+    assert!(!block("```a`b\nrow\n```").lines().next().unwrap()[3..].contains('`'));
+
+    let page = &rich_messages(
+        "Press the ` key.\n\n@channel broken\n\nThen ` again. `` ` @here `",
+        "https://example.org",
+        false,
+    )[0];
+    for shown in [page.blocks[0]["text"].as_str().unwrap(), &page.text] {
+        assert!(!shown.contains("@channel"), "{shown:?}");
+    }
+    assert!(block("Run `ping @here` now").contains("`ping @here`"));
+    assert!(!block("<https://example.org>@channel").contains("@channel"));
+    assert!(block("https://example.org/?a&b=/@here/").contains("/@here/"));
+}
+
+#[test]
+fn a_long_code_line_after_a_full_page_keeps_the_rest() {
+    let long = format!("https://example.org/page {}", "a".repeat(13000));
+    for filler in [11950, 11970, 11985] {
+        let text = format!("```\n{}\n{long}\ntail line\n```\nAFTER", "x".repeat(filler));
+        let pages = rich_messages(&text, "https://run.example", false);
+        for page in &pages {
+            let shown = page.blocks[0]["text"].as_str().unwrap();
+            assert!(shown.chars().count() <= 12000);
+            assert_eq!(shown.matches("```").count() % 2, 0);
+        }
+        let all: String = pages.iter().map(|p| p.text.as_str()).collect();
+        assert!(all.contains("tail line") && all.contains("AFTER"));
+    }
+}
