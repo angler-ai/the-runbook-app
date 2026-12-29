@@ -1,15 +1,15 @@
 import { sandboxStart } from '@runbook/runner-shared/sandbox-start';
 import { gatewayClaim } from '@runbook/runner-shared/gateway-claim';
 import { exchangeId, providerRef } from '@runbook/runner-shared/gateway-operation';
+import { startSandbox } from './sandbox-start.ts';
 import { executeFunction } from './function.ts';
 import { setLabels } from '@runbook/runner-shared/telemetry';
 import { isDeepStrictEqual } from 'node:util';
-import { geminiThinking } from '@runbook/runner-shared/gemini-settings';
-import { claudeSettings } from '@runbook/runner-shared/claude-settings';
+import { nativeModelSettings } from '@runbook/runner-shared/native-model';
 import type { Redaction } from '@runbook/runner-shared/redact';
 import { sandboxIdForClaim, type CapabilityVerifier } from '@runbook/runner-shared/capability';
 import type { Config } from '@runbook/runner-shared/config';
-import type { CreateSandboxResponse, ExecResponse } from '@runbook/runner-shared/contracts/internal';
+import type { ExecResponse } from '@runbook/runner-shared/contracts/internal';
 import type { components } from '@runbook/runner-shared/core-client';
 import { gatewayModel } from '@runbook/runner-shared/gateway-model-provider';
 import type { ExecutionContext, Outcome } from '@runbook/runner-shared/agent/claim';
@@ -74,15 +74,14 @@ export function claimExecutor(config: Config, clients: ReturnType<typeof workerC
       }
       const id = sandboxIdForClaim(claims);
       let starting: Promise<void> | undefined;
-      const ensureSandbox = (active: AbortSignal) => starting ??= startSandbox(active);
-      async function startSandbox(active: AbortSignal) {
+      const ensureSandbox = (active: AbortSignal) => starting ??= provision(active);
+      async function provision(active: AbortSignal) {
         active.throwIfAborted();
         ctx.registerSandbox(id);
         try {
-          const sandbox = await clients.request<CreateSandboxResponse>('sandbox-ctl', '/internal/sandboxes', {
-            body: { capability: ctx.capability(), size: runner.size, image: runner.environment?.image ?? image }, signal: active,
-            timeoutMs: process.env.RUNNER_SANDBOX_BACKEND === 'kubernetes' ? 320_000 : runner.environment ? 155_000 : 30_000,
-          });
+          const sandbox = await startSandbox(clients, ctx.capability, id, '/internal/sandboxes',
+            { size: runner.size, image: runner.environment?.image ?? image }, active,
+            process.env.RUNNER_SANDBOX_BACKEND === 'kubernetes' ? 320_000 : runner.environment ? 155_000 : 30_000);
           active.throwIfAborted();
           if (sandbox.sandbox_id !== id) throw new StepStopped('sandbox_identity_mismatch');
           ctx.sandboxStarted();
@@ -159,7 +158,6 @@ export function claimExecutor(config: Config, clients: ReturnType<typeof workerC
         await transcript.record('system', system, { clipPrompt: true });
         const input = await transcript.record('input', prompt.input, { clipPrompt: true });
         if (typeof input !== 'string') return failed('redaction_failed');
-        const settings = runner.model && claudeSettings(runner.provider ?? '', runner.model, runner.profile, runner.effort);
         const result = await runNativeAgent({
           model: gatewayModel(runner.profile, {
             gatewayUrl: config.urls.gateway!, processToken: config.outboundTokens.gateway!,
@@ -170,9 +168,8 @@ export function claimExecutor(config: Config, clients: ReturnType<typeof workerC
           limits: { maxTurns: runner.limits.max_turns ?? 60, maxTokens, maxOutputTokens: runner.max_output_tokens,
             timeoutMs: remaining(), idleMs: (runner.limits.idle_timeout_s ?? 300) * 1000,
             toolMs, stallMs: (runner.limits.stream_stall_s ?? 60) * 1000 },
-          anthropic: runner.provider === 'anthropic' || runner.provider === 'vertex', taskBudget: runner.task_budget,
-          gemini: runner.provider === 'vertex-gemini' ? geminiThinking(runner.profile, runner.effort) : undefined,
-          modelOptions: settings ? settings.modelOptions : undefined, midConversationSystem: runner.mid_conversation_system,
+          ...nativeModelSettings(runner.provider, runner.model, runner.profile, runner.effort),
+          taskBudget: runner.task_budget, midConversationSystem: runner.mid_conversation_system,
           sanitizeTool: (value) => transcript.sanitize(value, 'tool'),
           record: (role, value) => transcript.record(role, value, { sanitized: role === 'tool' &&
             typeof value === 'object' && value !== null && Object.hasOwn(value, 'result') }),
@@ -252,11 +249,9 @@ export function claimExecutor(config: Config, clients: ReturnType<typeof workerC
           const instructions = safe.slice(0, boundary).replace(/\n\nStep data:$/, '');
           input = `${clipUtf8(instructions, 8000)}\n\nRead the complete step data, including inputs and any previous attempt, at ${path}.`;
         }
-        const settings = runner.model && claudeSettings(runner.provider ?? '', runner.model, runner.profile, runner.effort);
         result = await runNativeAgent({ ...common, system, systemBlocks: prompt.systemBlocks, input, maxCostUsd: runner.limits.max_cost_usd,
-          anthropic: runner.provider === 'anthropic' || runner.provider === 'vertex', taskBudget: runner.task_budget,
-          gemini: runner.provider === 'vertex-gemini' ? geminiThinking(runner.profile, runner.effort) : undefined,
-          modelOptions: settings ? settings.modelOptions : undefined,
+          ...nativeModelSettings(runner.provider, runner.model, runner.profile, runner.effort),
+          taskBudget: runner.task_budget,
           midConversationSystem: runner.mid_conversation_system, sanitizeTool: (value) => transcript.sanitize(value, 'tool'),
           record: (role, value) => transcript.record(role, value, { sanitized: role === 'tool' &&
             typeof value === 'object' && value !== null && Object.hasOwn(value, 'result') }),

@@ -160,6 +160,8 @@ describe.skipIf(!hasTestDatabase)('runner database roles', () => {
 
   it('migrations are idempotent and recorded', async () => {
     const { migrate } = await import('../src/db.ts');
+    const check = await db.admin().query("SELECT convalidated FROM pg_constraint WHERE conname='ledger_buckets_all_levels'");
+    expect(check.rows).toEqual([{ convalidated: true }]);
     await migrate(db.adminUrl);
     const { rows } = await db.admin().query(`SELECT version FROM runner_schema_migrations ORDER BY version`);
     const files = readdirSync(new URL('../../api/migrations/', import.meta.url)).filter((name) => name.endsWith('.sql')).sort();

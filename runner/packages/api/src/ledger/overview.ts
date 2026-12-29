@@ -12,7 +12,7 @@ function page(target: string) {
   const cursor = query.get('cursor');
   const scope = query.get('scope');
   const blocked = query.get('blocked') === '1';
-  if (scope && !['org','group','environment','project','agent','run','step'].includes(scope))
+  if (scope && !['assistant','org','group','environment','project','agent','run','step'].includes(scope))
     throw new HttpError(400, 'budgets.invalid_scope', 'invalid budget scope');
   let after: Identity | undefined;
   if (cursor && /^[a-zA-Z0-9_-]{1,1024}$/.test(cursor)) {
@@ -88,6 +88,11 @@ export async function budgetsOverview(db: pg.Pool, claims: UserAssertionClaims) 
         CASE WHEN b.period <> 'concurrency' THEN s.threshold END AS alert_threshold_percent
       FROM sources s CROSS JOIN LATERAL (VALUES ('day',s.day_cap),('month',s.month_cap),('concurrency',s.concurrency)) b(period,cap)
       WHERE b.cap IS NOT NULL
+      UNION ALL
+      SELECT b.level,b.key,b.key,'Assistant',NULL,b.period,b.cap_usd,NULL
+      FROM ledger_buckets b CROSS JOIN settings p
+      WHERE $2 AND b.level='assistant' AND b.key=$3 AND b.period IN ('day','month')
+        AND b.period_start=date_trunc(b.period,p.today::timestamp)::date
       UNION ALL
       SELECT k.scope,k.id,COALESCE(b.key,k.bucket_key),k.id,k.project_id,k.scope,LEAST(b.cap_usd, w.cap),b.alert_threshold_percent
       FROM attempt_keys k

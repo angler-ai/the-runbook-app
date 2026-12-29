@@ -428,6 +428,11 @@ pub fn definitions() -> Vec<Value> {
     definitions.extend(control::definitions());
     definitions.extend(runner_definitions());
     definitions.extend(runner_config::definitions());
+    for def in &mut definitions {
+        if def["name"].as_str().is_some_and(crate::graph::enabled) {
+            def["_meta"]["ui"]["resourceUri"] = json!(crate::graph::URI);
+        }
+    }
     definitions
 }
 
@@ -627,6 +632,7 @@ pub async fn call<B: AsyncBackend + ?Sized>(
     let mut keys = Keys {
         key: a.opt("idempotency_key").map(str::to_owned),
     };
+    let mut published_source = None;
     let result = match name {
         name if control::handles(name) => control::call(b,name,&a,&mut keys).await,
         "runner_status" => runner_status(b, &a).await,
@@ -657,7 +663,10 @@ pub async fn call<B: AsyncBackend + ?Sized>(
         "get_runbook_source" => get_runbook_source(b, &a).await,
         "validate_runbook" => validate_runbook(b, &a, &mut keys).await,
         "save_runbook_draft" => save_runbook_draft(b, &a, &mut keys).await,
-        "publish_runbook" => publish_runbook(b, &a, &mut keys).await,
+        "publish_runbook" => publish_runbook(b, &a, &mut keys).await.map(|(outcome,source)| {
+            published_source = Some(source);
+            outcome
+        }),
         "list_publish_proposals" => list_publish_proposals(b, &a).await,
         "withdraw_publish_proposal" => withdraw_publish_proposal(b, &a, &mut keys).await,
         "start_execution" => start_execution(b, &a, &mut keys).await,
@@ -706,7 +715,19 @@ pub async fn call<B: AsyncBackend + ?Sized>(
             outcome
         }
     };
-    render(b, control::protect(name, outcome))
+    let outcome = control::protect(name, outcome);
+    let graph = if crate::graph::enabled(name) && !outcome.is_error {
+        crate::graph::for_tool(b, name, &args, &outcome, published_source.as_deref()).await
+    } else {
+        None
+    };
+    let mut result = render(b, outcome);
+    if let Some(graph) = graph
+        && result["isError"] != true
+    {
+        crate::graph::attach(&mut result, graph);
+    }
+    result
 }
 
 /// The arguments' problems against the tool's input schema (CF7: the
@@ -982,17 +1003,13 @@ async fn publish_runbook<B: AsyncBackend + ?Sized>(
     b: &mut B,
     a: &Args<'_>,
     k: &mut Keys,
-) -> Res<Outcome> {
+) -> Res<(Outcome, String)> {
     let rb = ops::resolve_runbook(b, a.str("runbook"), a.opt("project")).await?;
     let key = k.get(b)?;
-    let (revision, mut result) = ops::publish(
-        b,
-        &rb,
-        a.u64("revision"),
-        &key,
-        a.value("review_only") == true,
-    )
-    .await?;
+    let draft = ops::get_draft(b, &rb).await?;
+    ops::expect_revision(&draft, a.u64("revision"))?;
+    let (revision, mut result) =
+        ops::publish_draft(b, &rb, &draft, &key, a.value("review_only") == true).await?;
     let hint = match result["status"].as_str() {
         Some("published") => {
             result["published_revision"] = json!(revision);
@@ -1004,7 +1021,7 @@ async fn publish_runbook<B: AsyncBackend + ?Sized>(
         Some("reviewed") => "Reviewed. Confirm by calling publish_runbook without review_only.",
         _ => "Publication blocked. Address the review diagnostics before retrying.",
     };
-    Ok(Outcome::new(result).next(Value::Null, hint))
+    Ok((Outcome::new(result).next(Value::Null, hint), draft.source))
 }
 
 async fn list_publish_proposals<B: AsyncBackend + ?Sized>(b: &mut B, a: &Args<'_>) -> Res<Outcome> {

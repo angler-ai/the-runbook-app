@@ -1,3 +1,4 @@
+import { assistantRoute } from './model/assistant.ts';
 import { fetchWithTrace } from '@runbook/runner-shared/telemetry';
 import { HttpError } from '@runbook/runner-shared/http';
 import { loadConfig } from '@runbook/runner-shared/config';
@@ -38,6 +39,7 @@ export async function main(): Promise<void> {
       }).catch(() => undefined);
       if (!result?.ok) throw new HttpError(503, 'transcript.record_unavailable', 'transcript could not be recorded');
     }),
+    assistantRoute(config,store),
     modelRoute(config, verifier, store, redaction),
     modelRoute(config, verifier, store, redaction, true),
     mcpRoute(config, verifier, store, redaction, sandboxes.exchanges),

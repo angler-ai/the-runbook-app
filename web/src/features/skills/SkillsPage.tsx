@@ -1,3 +1,4 @@
+import { useAssistantSkill } from '../assistant/AssistantHost';
 import { SkillComparison } from './SkillComparison';
 import { Link, useParams } from '@tanstack/react-router';
 import { useQueries } from '@tanstack/react-query';
@@ -55,6 +56,7 @@ export function SkillsPage({ projectId: propProjectId }: { projectId?: string } 
     return skills[0];
   }, [skills, selectedName]);
 
+  useAssistantSkill(projectId, activeSkillBrief?.hash, activeSkillBrief?.name);
   const detailQuery = useSkillDetail(projectId, activeSkillBrief?.hash);
 
   // Fallback to activeSkillBrief while detail is loading

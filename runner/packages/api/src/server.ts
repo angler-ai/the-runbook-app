@@ -1,3 +1,5 @@
+import { pipeline } from 'node:stream/promises';
+import { ASSISTANT_MAX_BYTES, ASSISTANT_STREAM } from '@runbook/runner-shared/contracts/assistant';
 import { tracedServer, setLabels } from '@runbook/runner-shared/telemetry';
 import http from 'node:http';
 import type { UserAssertionClaims } from '@runbook/runner-shared/contracts/core';
@@ -5,6 +7,7 @@ import { HttpError, sameToken } from '@runbook/runner-shared/http';
 import type { AssertionVerifier } from './auth.ts';
 
 export interface PublicRequest {
+  signal?: AbortSignal;
   method: string;
   target: string;
   claims: UserAssertionClaims;
@@ -23,6 +26,8 @@ export function createApiServer(
 ): http.Server {
   return http.createServer(tracedServer(async (req, res) => {
     const target = req.url ?? '';
+    const abort = new AbortController();
+    res.once('close', () => { if (!res.writableFinished) abort.abort(); });
     if (metrics && req.method === 'GET' && target === '/metrics') {
       if (!metricsToken || !req.headers.authorization || !sameToken(req.headers.authorization, `Bearer ${metricsToken}`)) {
         res.writeHead(401).end();
@@ -53,7 +58,7 @@ export function createApiServer(
       for await (const part of req) {
         const chunk = part as Buffer;
         length += chunk.length;
-        if (length > 256 * 1024) throw new HttpError(413, 'request.too_large', 'the request body is too large');
+        if (length > (target === ASSISTANT_STREAM ? ASSISTANT_MAX_BYTES : 256 * 1024)) throw new HttpError(413, 'request.too_large', 'the request body is too large');
         chunks.push(chunk);
       }
       const bytes = Buffer.concat(chunks);
@@ -67,10 +72,18 @@ export function createApiServer(
           throw new HttpError(400, 'request.invalid_json', 'the request body is not valid JSON');
         }
       }
-      const result = await handle({ method: req.method, target, claims, body, assertion: { token, rawBody: bytes } });
+      const result = await handle({ method: req.method, target, claims, body, signal:abort.signal, assertion: { token, rawBody: bytes } });
+      if (result.body instanceof ReadableStream) {
+        res.writeHead(200, { 'content-type':'text/event-stream', 'cache-control':'no-store',
+          'x-content-type-options':'nosniff', 'x-accel-buffering':'no' });
+        res.flushHeaders();
+        await pipeline(result.body,res,{ signal:abort.signal });
+        return;
+      }
       if ('etag' in result && typeof result.etag === 'string') res.setHeader('etag', result.etag);
       send(result.status ?? 200, result.body);
     } catch (error) {
+      if (res.headersSent || res.destroyed) { res.destroy(); return; }
       if (error instanceof HttpError) send(error.status, { error: { code: error.code, message: error.message } });
       else send(500, { error: { code: 'internal', message: 'internal error' } });
     }

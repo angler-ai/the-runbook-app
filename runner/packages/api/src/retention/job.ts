@@ -23,7 +23,9 @@ const blocked = ['false', 'false', "status = 'live' AND expires_at >= $1", 'fals
 const details = tables.map((table, i) =>
   `SELECT step_run_id, ${timestamps[i]} AS at, ${blocked[i]} AS blocked FROM ${table}
    WHERE ($2::text[] IS NULL OR step_run_id = ANY($2))`,
-).join(' UNION ALL ');
+).join(' UNION ALL ') + `
+  UNION ALL SELECT 'assistant:' || call_id::text, created_at, false FROM assistant_calls
+    WHERE ($2::text[] IS NULL OR 'assistant:' || call_id::text = ANY($2))`;
 
 interface Snapshot {
   step_run_id: string;
@@ -42,7 +44,8 @@ const snapshot = `
       jsonb_build_object('step_run_id', step_run_id, ${tables.map((table) =>
     `'${table}', COALESCE((SELECT jsonb_agg(to_jsonb(t) || jsonb_build_object('id', t.id::text) ORDER BY t.id) FROM ${table} t
       WHERE t.step_run_id = e.step_run_id), '[]'::jsonb)`,
-  ).join(', ')})::text AS payload,
+  ).join(', ')}, 'assistant_calls', COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM assistant_calls c
+        WHERE 'assistant:' || c.call_id::text = e.step_run_id), '[]'::jsonb))::text AS payload,
       ARRAY(SELECT DISTINCT project_id FROM transcripts WHERE step_run_id = e.step_run_id ORDER BY 1) AS transcript_projects,
       COALESCE((SELECT jsonb_agg(DISTINCT jsonb_build_object('project_id', project_id, 'agent_id', agent_id))
         FROM tool_calls WHERE step_run_id = e.step_run_id), '[]') AS tool_owners,
@@ -81,8 +84,11 @@ async function finalize(db: pg.PoolClient, day: string, now: Date, cutoff: Date,
       // A writer may have added or changed detail since the archive was
       // prepared. Hold the write barrier only for revalidation and deletion.
       await db.query("SET LOCAL lock_timeout = '2s'");
-      await db.query('SELECT lock_runner_archive_detail()');
       const ids = [...expected.keys()];
+      const assistantIds = ids.filter(id => id.startsWith('assistant:'));
+      // Match the order of reserve and settle: call, then reservation.
+      if (assistantIds.length) await db.query('LOCK TABLE assistant_calls IN EXCLUSIVE MODE');
+      await db.query('SELECT lock_runner_archive_detail()');
       const { rows: current } = await db.query<{ step_run_id: string; sha: string }>(`
         SELECT step_run_id, encode(sha256(convert_to(payload, 'UTF8')), 'hex') AS sha
         FROM (${snapshot}) detail
@@ -109,6 +115,15 @@ async function finalize(db: pg.PoolClient, day: string, now: Date, cutoff: Date,
         LEFT JOIN slots s ON s.id = r.slot_id
         WHERE u.step_run_id = ANY($1) GROUP BY 1,2,3,4,5,6,7,8,9,10
       `, [ids]);
+      if (assistantIds.length) await db.query(`
+        WITH archived AS (
+          DELETE FROM assistant_calls WHERE 'assistant:' || call_id::text = ANY($1) RETURNING *
+        )
+        INSERT INTO assistant_call_receipts
+          (call_id, reservation_id, provider, model, effort, max_output_tokens, cache_write_tokens)
+        SELECT c.call_id, c.reservation_id, c.provider, c.model, c.effort, c.max_output_tokens, coalesce(u.cache_write_tokens,0)
+        FROM archived c LEFT JOIN usage_events u ON u.reservation_id=c.reservation_id
+      `, [assistantIds]);
       // Usage events reference the reservation, so remove them first.
       for (const table of tables) await db.query(`DELETE FROM ${table} WHERE step_run_id = ANY($1)`, [ids]);
     }

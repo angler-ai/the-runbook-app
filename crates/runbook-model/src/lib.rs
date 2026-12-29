@@ -1366,6 +1366,7 @@ pub struct SkillFileRead {
 pub mod step_logs;
 pub use step_logs::*;
 pub mod analytics_api;
+pub mod assistant_api;
 
 fn replacement_inputs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Data>, D::Error> {
     Data::deserialize(d).map(Some)

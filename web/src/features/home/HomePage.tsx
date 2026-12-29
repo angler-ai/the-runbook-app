@@ -1,3 +1,4 @@
+import { HomeQuestion } from '../assistant/AssistantHost';
 import { WaitingReviews } from '../functions/WaitingReviews';
 import { WeeklyFigures } from './WeeklyFigures';
 import { RunProgress } from './RunProgress';
@@ -107,6 +108,7 @@ export function HomePage({ projectRef, now: nowProp }: { projectRef: string; now
         onStart={() => setStartOpen(true)}
         onCreate={() => setCreateOpen(true)}
       />
+      <HomeQuestion />
       <WaitingReviews project={project.id} />{' '}
       {empty ? (
         <GettingStarted

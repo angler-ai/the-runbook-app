@@ -19,14 +19,14 @@ export async function refreshNotices(pool: pg.Pool, runners: string[]) {
             (oauth_status->>'grant_expires_at')::timestamptz <= now()+interval '14 days'
         UNION ALL
         SELECT 'budget_'||pct,b.id,CASE WHEN b.level='project' THEN b.key ELSE a.project_id END,
-          CASE b.level WHEN 'org' THEN 'Organization' WHEN 'project' THEN b.key
+          CASE b.level WHEN 'org' THEN 'Organization' WHEN 'assistant' THEN 'Assistant' WHEN 'project' THEN b.key
             WHEN 'agent' THEN a.name WHEN 'environment' THEN e.name WHEN 'group' THEN g.name END,
           jsonb_build_object('scope',b.level,'id',b.key,'period',b.period)
         FROM ledger_buckets b CROSS JOIN (VALUES (80),(100)) thresholds(pct)
         LEFT JOIN agents a ON b.level='agent' AND b.key=a.id
         LEFT JOIN environments e ON b.level='environment' AND e.id=b.key
         LEFT JOIN groups g ON b.level='group' AND g.group_id=b.key
-        WHERE b.period IN ('day','month') AND b.cap_usd>0
+        WHERE b.level <> 'assistant_user' AND b.period IN ('day','month') AND b.cap_usd>0
           AND b.period_start=date_trunc(b.period,now() AT TIME ZONE coalesce((SELECT time_zone FROM policy WHERE id=1),'UTC'))::date
           AND (b.spent_usd+b.overrun_usd)*100 >= b.cap_usd*pct
           AND (b.level<>'agent' OR a.id IS NOT NULL)

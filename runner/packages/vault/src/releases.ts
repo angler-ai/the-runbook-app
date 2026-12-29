@@ -297,6 +297,9 @@ export class ReleaseService {
         `UPDATE credential_secret_versions SET wrapped_dek = NULL, destroyed_at = $2
          WHERE credential_id = $1 AND destroyed_at IS NULL`, [credential.id, now],
       );
+      await client.query(`UPDATE releases SET status='revoked', ended_at=$2, removal_state='requested',
+        removal_requested_at=$2, reason='credential.revoked' WHERE credential_id=$1 AND status='live'
+        AND step_run_id LIKE 'assistant:%' AND claim_id IS NULL`, [credentialId, this.d.now()]);
       await audit(client, {
         actor: claims.principal === 'human' ? { kind: 'user', id: claims.user_id } :
           { kind: 'agent', id: claims.user_id, sponsor_id: claims.sponsor_id ?? undefined },

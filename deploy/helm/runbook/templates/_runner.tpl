@@ -13,7 +13,7 @@
 {"api":8094,"worker":8094,"sandbox-ctl":8093,"vault":8091,"gateway":8092,"anthropic":8095}
 {{- end -}}
 
-{{- /* Caller -> callee. api -> gateway is a decision probe, not a token peer. */ -}}
+{{- /* Caller -> callee. api -> gateway serves decision probes and assistant streams using a derived token. */ -}}
 {{- define "runbook.edges" -}}
 {
   "api": ["worker", "vault", "gateway"],

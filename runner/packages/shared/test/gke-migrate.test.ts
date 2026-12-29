@@ -79,6 +79,19 @@ it.skipIf(!TEST_DATABASE_URL)('prepares a PostgreSQL 16 owner and migrates a pre
         const enrolled = await pool.query('SELECT runner_id, group_id, capacity FROM runners');
         expect(enrolled.rows).toEqual([{ runner_id: 'runner_fixture', group_id: 'rg_fixture', capacity: 2 }]);
       }
+      // The GKE login switches to a prefixed process role. Exercise both
+      // column-level vault grants and the two ledger/retention identities.
+      if (role === 'vault') {
+        await pool.query(`SELECT p.options,p.sharing,v.models,v.sharing,v.attached_binding_id,v.project_id,v.region,
+            g.all_projects,g.kind,r.group_id,c.binding,c.groups,c.delivery,c.sharing,e.config
+          FROM profiles p,providers v,groups g,runners r,credentials c,environment_versions e LIMIT 0`);
+      } else if (role === 'scheduler') {
+        await pool.query(`SELECT c.call_id,a.reservation_id,u.cost_usd,u.input_tokens,u.output_tokens,u.cached_tokens
+          FROM assistant_calls c,assistant_call_receipts a,runner_archive_daily_usage u LIMIT 0`);
+      } else {
+        await pool.query('DELETE FROM assistant_calls WHERE false RETURNING call_id');
+        await pool.query('INSERT INTO assistant_call_receipts (call_id,provider,model,cache_write_tokens) SELECT NULL::uuid, NULL, NULL, 0 WHERE false');
+      }
       if (role !== 'vault') await expect(pool.query('SELECT 1 FROM vault_keys')).rejects.toMatchObject({ code: '42501' });
     }
   } finally {

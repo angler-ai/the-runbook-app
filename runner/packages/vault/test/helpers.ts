@@ -39,6 +39,7 @@ export const ANTHROPIC_GROUP = 'rg_anthropic';
 export type Json = any;
 
 export interface Harness {
+  publicKey: ReturnType<typeof generateSigningKey>['jwk'];
   db: TestDatabase;
   vault: Vault;
   kek: LocalKek;
@@ -109,6 +110,7 @@ export async function startHarness(
     clock,
     logs,
     signAssertion,
+    publicKey: signingKey.jwk,
     async call(method, path, body, token = TOKENS.api, assertion) {
       let target: string | undefined;
       let assertedMethod = method;

@@ -109,8 +109,8 @@ resource "kubernetes_network_policy_v1" "runner_default_deny" {
 }
 
 locals {
-  # runner-api checks the unauthenticated gateway decision endpoint. It does
-  # not have a gateway peer token.
+  # The API probes decisions and streams assistant calls on the control port.
+  # Both peers derive the assistant token from the existing gateway-to-API secret.
   runner_network_callers = merge(local.runner_callers, {
     gateway = concat(local.runner_callers.gateway, ["api"])
   })

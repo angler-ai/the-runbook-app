@@ -1703,8 +1703,15 @@ mod memory_git {
                         }
                         response(201, view, None)
                     }
-                    AuthoringCommand::Skill { version } => {
+                    AuthoringCommand::Skill { version, expected_head } => {
                         let name = version.name.clone();
+                        if let Some(expected) = expected_head {
+                            let current = db.catalog.latest_skills(scope).iter().find(|s| s.name == name)
+                                .map(|s| crate::authoring::hex(&s.hash));
+                            if expected != crate::authoring::skill_tag(current.as_deref()) {
+                                return Err(StoreError::InvalidBatch("skill.head_changed"));
+                            }
+                        }
                         let version = db.catalog.record_skill_version(scope, version);
                         let latest = db
                             .catalog

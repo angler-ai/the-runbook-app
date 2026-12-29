@@ -100,6 +100,7 @@ it('a missing live container settles metering and removes its listener before re
     const exec = service.routes.find(({ path }) => path.endsWith('/exec'))!;
     expect(await create.handle({ caller: 'worker', params: {}, body: { capability: 'test', image: 'image', size: 'small' } }))
       .toMatchObject({ status: 201 });
+    expect(calls.find(call => call.url.endsWith('/ledger/reserve'))?.body.exclusive_compute).toBe(true);
     await expect(exec.handle({ caller: 'worker', params: { id }, body: {},
       request: { method: 'POST', headers: { 'x-runbook-capability': 'test' } } }))
       .rejects.toMatchObject({ status: 410, code: 'sandbox.gone' });
@@ -237,7 +238,7 @@ it.each([0, 1, 124])('executes the pinned setup once and gates later commands wh
     });
     await expect(start(backend.image)).rejects.toMatchObject({ code: 'sandbox.invalid_template' });
     expect(await start(image)).toMatchObject({ status: 201 });
-    expect(backend.start.mock.calls[0]?.slice(-2)).toEqual([image, { custom: true, setup: true }]);
+    expect(backend.start.mock.calls[0]?.slice(-2)).toEqual([image, { custom: true, setup: true, onStarted: expect.any(Function) }]);
     const invoke = (route: typeof setup, body: object) => route.handle({ caller: 'worker', params: { id }, body,
       request: { method: 'POST', headers: { 'x-runbook-capability': 'test' } } });
     await expect(invoke(exec, {})).rejects.toMatchObject({ code: 'sandbox.setup_required' });

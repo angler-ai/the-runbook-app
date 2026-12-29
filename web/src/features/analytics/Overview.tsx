@@ -46,6 +46,9 @@ export function Overview({ org, filters, summary, search }: ReportProps & { summ
           metric('Success rate', 'success_rate', percent),
           metric('Median duration', 'duration_p50_ms', formatDuration),
           metric('Total cost', 'total_usd', money),
+          ...(summary.current.assistant_usd == null
+            ? []
+            : [metric('Assistant', 'assistant_usd', money)]),
           metric('Cost per run', 'cost_per_run_usd', money),
         ]}
       />

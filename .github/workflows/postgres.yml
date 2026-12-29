@@ -64,7 +64,12 @@ jobs:
         run: npm ci --ignore-scripts && npm run build
       - name: Adapter bootstrap, conformance, fault and restart cases
         run: cargo test -p runbook-store-postgres --locked -- --include-ignored
+      - name: Install runner dependencies for the signed assistant test
+        working-directory: runner
+        run: npm ci --ignore-scripts
       - name: Local server bootstrap and doctor
+        env:
+          RUNBOOK_ASSISTANT_INTEROP: '1'
         run: cargo test -p runbook-server --locked -- --include-ignored
       - name: CLI end to end (agent loop, stdio and /mcp parity)
         run: cargo test -p runbook-cli --locked -- --include-ignored

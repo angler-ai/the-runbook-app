@@ -2,6 +2,77 @@
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.8.0
+
+Released 2026-12-29.
+
+Adds an assistant to the web app and shows runbook graphs in chat apps that
+support MCP Apps. The assistant is off until an organization administrator
+turns it on.
+
+### Assistant
+
+- **Ask and act.** Open **Assistant** from the top bar, or ask from Home.
+  It answers questions about runbooks and runs, finds out why a run failed,
+  and drafts changes to runbooks, functions, skills and agents. Choose the
+  item to work on in the message box. An item's page selects it for you.
+- **Your permissions.** The assistant reads and changes only what you can.
+  Every change waits on a card that shows the exact edit until you choose
+  **Confirm**. It cannot decide an approval. The approval card asks you.
+- **Private conversations.** Only you can read yours. They expire after 90
+  days without activity, and you can delete them at any time.
+- **Spending limits.** The defaults are $20 a day and $200 a month for the
+  organization and $5 a day for each person. **Analytics** shows assistant
+  cost separately.
+- **CLI, MCP and API.** Manage settings, usage and your own conversations
+  with `runbook org assistant`. See [In-app assistant](/agents/assistant/).
+
+### Runbook graphs in chat apps
+
+- Reading, checking, comparing or saving a runbook through MCP can show its
+  graph with added, changed and removed steps. Apps without MCP Apps support
+  get the same text as before.
+
+### Agents and functions
+
+- If the sandbox controller restarts while a step is starting, the runner
+  retries for up to a minute. Before, the step failed with
+  `sandbox_unavailable`.
+
+### Upgrading to 0.8.0
+
+- Apply the core and runner database migrations before the new version
+  serves traffic, as usual. Back up both databases first.
+- GKE users must apply the updated Terraform module. The runner API now
+  calls the gateway and vault for the assistant, and the network policies
+  must allow it. Helm users get the same change with the chart.
+- To turn the assistant on, create a model profile shared with every
+  project, then open **Organization settings → Assistant**. We recommend
+  Claude Opus 5.6 at low effort.
+- As after any upgrade, check that native agents still start. Publish a new
+  version of an agent that reports `environment_image_not_approved`.
+
+### Rolling the runner back to 0.7.3
+
+- Leave migrations 0062 through 0068 in place. The 0.7.3 migration check
+  accepts them. Automatic sandbox start retries require both the 0.8.0
+  controller and runner API.
+- Turn off the assistant and let current calls finish before you roll back.
+  Run this check on the runner database and wait for zero reserved calls.
+  Keep the 0.8.0 runner API running while you wait. It recovers abandoned
+  reservations after 12 minutes. The 0.7.3 runner leaves them reserved,
+  which can block other work under organization and group budgets.
+
+  ```sql
+  SELECT count(*) FROM assistant_calls c
+  JOIN ledger_reservations r ON r.id = c.reservation_id
+  WHERE r.status = 'reserved';
+  ```
+
+- The 0.7.3 budget overview omits assistant limits. Owners and administrators
+  may see budget notices labeled with opaque IDs for organization and
+  per-person assistant limits until the current budget period ends.
+
 ## 0.7.3
 
 Released 2026-12-29.

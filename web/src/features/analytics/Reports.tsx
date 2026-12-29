@@ -49,6 +49,9 @@ export function Notes({ summary }: { summary: Summary }) {
           {summary.current.runs.toLocaleString()} runs
         </button>
         <span>{money(summary.current.total_usd)}</span>
+        {summary.current.assistant_usd != null && (
+          <span>Assistant {money(summary.current.assistant_usd)}</span>
+        )}
         <span>{summary.current.failed} failed</span>
         {hasPrior && (
           <span>
@@ -107,6 +110,7 @@ export const costColumns: Column[] = [
   ['cost_per_run_usd', 'Per run', money],
   ['model_usd', 'Model cost', money],
   ['compute_usd', 'Compute', money],
+  ['assistant_usd', 'Assistant', money],
   ['input_tokens', 'Input tokens'],
   ['output_tokens', 'Output tokens'],
   ['cached_tokens', 'Cached tokens'],
@@ -153,7 +157,7 @@ export function ReportTable({
       cells: fields.map(([key, , format]) => {
         const value = item[key];
         if (value == null) return '–';
-        if (key === 'label' && drill)
+        if (key === 'label' && drill && item.key)
           return (
             <button
               type="button"

@@ -64,7 +64,7 @@ export function MatchingRuns({
                   </>
                 )}
                 {summary.untied_usd > 0 && (
-                  <>{money(summary.untied_usd)} came from webhook function calls without a run. </>
+                  <>{money(summary.untied_usd)} was spent outside runs. </>
                 )}
               </>
             )}

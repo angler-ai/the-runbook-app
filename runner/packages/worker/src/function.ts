@@ -4,7 +4,7 @@ import type { ExecutionContext, Outcome } from '@runbook/runner-shared/agent/cla
 import { compileOutputSchema } from '@runbook/runner-shared/agent/output-schema';
 import { sandboxIdForClaim } from '@runbook/runner-shared/capability';
 import type { GrantClaims } from '@runbook/runner-shared/contracts/core';
-import type { CreateSandboxResponse, ExecResponse } from '@runbook/runner-shared/contracts/internal';
+import type { ExecResponse } from '@runbook/runner-shared/contracts/internal';
 import {
   FUNCTION_LIMITS, FUNCTION_PROTOCOL, record, sourceDigest, validProcessInput, wellFormedUtf8, type FunctionFailure,
 } from '@runbook/runner-shared/contracts/function';
@@ -13,12 +13,13 @@ import {
   approximate, bigintsAsText, parseExact, restoreBigints, stringifyExact, toWire,
 } from '@runbook/runner-shared/exact-json';
 import { redactValue, type Redaction } from '@runbook/runner-shared/redact';
+import { startSandbox } from './sandbox-start.ts';
 import { clipUtf8 } from './evidence.ts';
 import { InternalError, type workerClients } from './clients.ts';
 
 /**
  * A platform failure before the function's code runs (the core's artifact
- * route, the vault, sandbox creation) is retried here, inside the claim and
+ * route, the vault) is retried here, inside the claim and
  * its deadline, without spending the author's `retry` budget. That budget is
  * for the author's own exit 75. Delays between the tries:
  */
@@ -101,7 +102,8 @@ export async function functionResult(result: ExecResponse, schema: unknown,
 }
 
 export async function executeFunction(ctx: ExecutionContext, claims: GrantClaims, clients: ReturnType<typeof workerClients>,
-  localRedaction: Redaction, retryDelaysMs: readonly number[] = PLATFORM_RETRY_DELAYS_MS): Promise<Outcome> {
+  localRedaction: Redaction, delays?: readonly number[]): Promise<Outcome> {
+  const retryDelaysMs = delays ?? PLATFORM_RETRY_DELAYS_MS;
   const target = claims.function;
   if (!target || ctx.kind !== 'function') return functionFailure('capability_mismatch');
   // The step's timeout is run time; waiting for a sandbox has its own bound
@@ -142,11 +144,9 @@ export async function executeFunction(ctx: ExecutionContext, claims: GrantClaims
     stage = 'sandbox';
     const id = sandboxIdForClaim(claims);
     ctx.registerSandbox(id);
-    // Creation runs no user code: a failed creation cleans up after itself.
-    // A known controller code (quota, deadline, environment) is final.
-    const sandbox = await retry(() => clients.request<CreateSandboxResponse>('sandbox-ctl', '/internal/functions', {
-      body: { capability: ctx.capability(), source: artifact.source, stdin }, signal, timeoutMs: remaining,
-    }), (error) => passing(error) && (!(error instanceof InternalError) || error.code === undefined || error.code === 'sandbox.unavailable'));
+    const sandbox = await startSandbox(clients, ctx.capability, id, '/internal/functions',
+      { source: artifact.source, stdin }, signal, remaining, delays);
+    signal.throwIfAborted();
     if (sandbox.sandbox_id !== id) {
       return explained('sandbox_unavailable', 'The sandbox controller answered for a different sandbox than this claim\'s.');
     }

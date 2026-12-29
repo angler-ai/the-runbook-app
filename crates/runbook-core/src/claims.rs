@@ -1,6 +1,6 @@
 //! Claim lifecycle (B6a): fenced claim, heartbeat, logs, report, release
 //! and lease expiry. Claim generation fences every actor write; an agent
-//! lease defaults to ten minutes and a human claim never expires.
+//! lease defaults to ten minutes and a human tab's claim never expires.
 mod admin;
 use crate::{
     ClaimAction, ClaimWrite, StoreError,
@@ -229,11 +229,68 @@ pub(crate) fn fence<S: SessionStore>(
     Ok(current.clone())
 }
 
-fn lease_deadline(principal: &ActorPrincipal, now: i64) -> Option<i64> {
-    match principal.kind() {
-        Some(ActorKind::Agent) => Some(now + AGENT_LEASE_MS),
-        _ => None,
+fn lease_deadline(kind: Option<ActorKind>, temporary: bool, now: i64) -> Option<i64> {
+    (temporary || kind == Some(ActorKind::Agent)).then(|| now + AGENT_LEASE_MS)
+}
+
+/// A browser tab keeps its human claim until released. One-shot actions have
+/// no tab to recover a lost response. Opt into expiry and fence the step revision
+/// the person reviewed. This can only narrow the caller's normal claim.
+pub fn one_shot_session(revision: u64) -> String {
+    format!("runbook:one-shot:{revision}")
+}
+fn one_shot(session: &str, revision: u64) -> Result<bool, ActorError> {
+    if !session.starts_with("runbook:one-shot:") {
+        return Ok(false);
     }
+    if session != one_shot_session(revision) {
+        return Err(ActorError::rejected("claim.conflict"));
+    }
+    Ok(true)
+}
+
+#[test]
+fn one_shot_fences_reviewed_revision() {
+    assert_eq!(
+        lease_deadline(Some(ActorKind::Human), one_shot("tab", 12).unwrap(), 100),
+        None
+    );
+    let session = one_shot_session(12);
+    assert_eq!(
+        lease_deadline(Some(ActorKind::Human), one_shot(&session, 12).unwrap(), 100),
+        Some(100 + AGENT_LEASE_MS)
+    );
+    assert!(one_shot(&session, 13).is_err());
+}
+
+/// Exercise the same eligibility, handoff, checklist and report rules on a
+/// disposable actor session. No event or replay entry is committed.
+pub fn preview_human_report<S: SessionStore>(
+    mut work: ActorWork<S>,
+    principal: &ActorPrincipal,
+    mut report: ReportRequest,
+    ticks: &[bool],
+    appended_logs: bool,
+) -> Result<(), ActorError> {
+    if principal.kind() != Some(ActorKind::Human) {
+        return Err(ActorError::rejected("auth.forbidden"));
+    }
+    let sr = &report.step_run_id;
+    let request = ClaimRequest {
+        session_id: one_shot_session(work.runtime.state.steps[work.step_index(sr)?].revision),
+        actor: None,
+        take_over: false,
+    };
+    let (write, claim) = prepare_claim_step(&mut work, principal, sr, &request, report.claim.id)?;
+    work.snapshot.claims.insert(sr.clone(), write);
+    report.claim = claim;
+    if !ticks.is_empty() {
+        let event = runbook_engine::update_checklist(&work.runtime.state, sr, ticks)?;
+        work.append(event, principal.actor.clone())?;
+        work.settle()?;
+    }
+    prepare_report_step(&mut work, principal, &report, vec![], appended_logs, false)?;
+    Ok(())
 }
 
 pub async fn claim_step<S: SessionStore>(
@@ -307,6 +364,9 @@ pub(crate) fn prepare_claim_step<S: SessionStore>(
     }
     let index = work.step_index(step_run_id)?;
     let step = &work.runtime.state.steps[index];
+    // Events on parallel branches do not change the reviewed step.
+    let temporary =
+        principal.kind() == Some(ActorKind::Human) && one_shot(&request.session_id, step.revision)?;
     let node = work
         .runtime
         .state
@@ -566,7 +626,7 @@ pub(crate) fn prepare_claim_step<S: SessionStore>(
         action: ClaimAction::Claim,
         owner: principal.actor.clone(),
         session: principal.session(),
-        lease_deadline_at_ms: lease_deadline(principal, work.at_ms()),
+        lease_deadline_at_ms: lease_deadline(principal.kind(), temporary, work.at_ms()),
         released: false,
     };
     let response = ClaimRef {

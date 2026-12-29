@@ -71,8 +71,8 @@ export function draftQueryOptions(runbookId: string) {
       });
       return { draft: data as DraftView, etag: response.headers.get('etag') };
     },
-    // The editor seeds its text once; background refetches would only move the ETag
-    // under unsaved edits. A 412 or an explicit reload fetches it again.
+    // Keep the draft stable until a conflict, explicit reload or invalidation.
+    // The editor only adopts refreshed data automatically while clean.
     staleTime: Infinity,
     refetchOnWindowFocus: false,
   } as const;

@@ -19,6 +19,8 @@ function stepLink(execution: string, step: string) {
 function editLink(budget: Budget, projects: Project[]) {
   const project = projects.find(({ id }) => id === budget.project_id);
   switch (budget.scope) {
+    case 'assistant':
+      return '/settings/organization?tab=assistant';
     case 'environment':
       return `/runner/environments/${budget.id}#environment-budgets`;
     case 'group':
@@ -46,6 +48,7 @@ const scopeNames = {
   environment: 'Environment',
   project: 'Project (all runners)',
   agent: 'Agent',
+  assistant: 'Assistant',
   run: 'Run',
   step: 'Step',
 };
@@ -211,6 +214,7 @@ export function BudgetTable({
   const sections: [string, string, Budget['scope'][]][] = [
     ['Organization and projects', 'Shared budgets', ['org', 'project']],
     ['This runner', 'Runner-only budgets', ['group']],
+    ['Assistant', 'Assistant budgets', ['assistant']],
     ['Agents', 'Agent budgets', ['agent']],
     ['Environments', 'Environment budgets', ['environment']],
     ['Runs and steps', 'Run and step budgets', ['run', 'step']],

@@ -14,6 +14,8 @@
 //! concurrency limit, [`authenticate`], its body limits and [`parse`], then
 //! [`answer`]. [`handle`] chains them for a host that has the whole body
 //! and no limits of its own.
+mod assistant;
+pub mod human;
 use crate::{
     Credential, Request,
     actors::ActorBackend,
@@ -385,6 +387,9 @@ pub async fn answer<B: Backends, S: CallSlots>(
         finished: HashMap::new(),
         calls: 0,
         max_calls,
+        assistant: None,
+        baseline: None,
+        model_read: None,
         expired,
     };
     match runbook_mcp::handle_message_async(&mut backend, message, runbook_mcp::HTTP_PROTOCOLS)
@@ -487,6 +492,62 @@ pub struct RouterBackend<'a, B, S> {
     calls: usize,
     max_calls: usize,
     expired: &'a dyn Fn() -> bool,
+    assistant: Option<Option<&'a str>>,
+    baseline: Option<&'a str>,
+    model_read: Option<assistant::Read>,
+}
+
+/// An assistant read cannot write, even if a catalogue hint drifts.
+/// Confirmations replace every model-supplied idempotency key.
+pub async fn assistant_tool<B: Backends>(
+    router: &Router<B>,
+    session: crate::ResolvedSession,
+    name: &str,
+    args: &Value,
+    action: Option<&str>,
+    baseline: Option<&str>,
+) -> Value {
+    use runbook_mcp::assistant::{Mode, mode};
+    if session.scopes.is_some()
+        || !matches!(
+            (mode(name), action),
+            (Mode::Read, None) | (Mode::Confirm, Some(_))
+        )
+    {
+        return json!({"isError":true,"content":[{"type":"text","text":"This operation is unavailable."}]});
+    }
+    let mut backend = assistant_reader(router, session);
+    backend.assistant = Some(action);
+    backend.baseline = baseline;
+    backend.model_read = action
+        .is_none()
+        .then(|| assistant::Read::for_tool(name, args));
+    runbook_mcp::call_tool_async(&mut backend, name, args).await
+}
+
+/// A read-only, session-bound backend for subject lookups and change previews.
+pub fn assistant_reader<B: Backends>(
+    router: &Router<B>,
+    session: crate::ResolvedSession,
+) -> RouterBackend<'_, B, Unlimited> {
+    RouterBackend {
+        router,
+        slots: &Unlimited,
+        secret: String::new(),
+        request_id: nonce(&router.backends).unwrap_or_default(),
+        auth: Authenticated {
+            oauth: Some(session),
+            ..Default::default()
+        },
+        steps: HashMap::new(),
+        finished: HashMap::new(),
+        calls: 0,
+        max_calls: 40,
+        expired: &|| false,
+        assistant: Some(None),
+        baseline: None,
+        model_read: None,
+    }
 }
 
 fn busy(code: &str) -> BackendError {
@@ -561,6 +622,41 @@ impl<B: Backends, S: CallSlots> AsyncBackend for RouterBackend<'_, B, S> {
             call.idempotency_key,
             call.if_match,
         )?;
+        if let Some(action) = self.assistant {
+            if (request.path.starts_with("/v1/orgs/")
+                && request.path.split('/').nth(4) == Some("assistant"))
+                || request.path.contains("/decisions")
+                || request.path.ends_with("/decision")
+                || request.path.ends_with("/decide")
+                || request.path.ends_with("/approve")
+                || request.path.ends_with("/reject")
+            {
+                return Err(BackendError::problem(
+                    403,
+                    "auth.forbidden",
+                    "Open the full page.",
+                ));
+            }
+            if request.method != "GET" && request.path != "/v1/validate" {
+                let Some(id) = action else {
+                    return Err(BackendError::problem(
+                        403,
+                        "auth.forbidden",
+                        "Confirm the change first.",
+                    ));
+                };
+                // A tool can perform a review followed by a write, and may
+                // retry that write after a lost response. Keep its key stable.
+                let operation = runbook_core::signing::body_hash(
+                    format!("{} {}", request.method, request.path).as_bytes(),
+                );
+                request.idempotency_key = Some(format!("assistant-{id}-{operation}"));
+                // Never let the MCP runner retry refresh an approved baseline.
+                if let Some(tag) = self.baseline {
+                    request.if_match = Some(tag.to_string());
+                }
+            }
+        }
         // This request was built by a server-side tool after MCP authentication.
         // Public HTTP decoding still requires the caller's CSRF header.
         if crate::runner_proxy::recognizes(&request.path) {
@@ -586,7 +682,7 @@ impl<B: Backends, S: CallSlots> AsyncBackend for RouterBackend<'_, B, S> {
             // small).
             Box::pin(self.router.handle(request)).await
         };
-        let body = match response.proxied {
+        let mut body = match response.proxied {
             Some(proxy) if proxy.content_type == "application/json" && !proxy.bytes.is_empty() => {
                 serde_json::from_slice(&proxy.bytes).map_err(|_| {
                     BackendError::problem(502, "runner.bad_response", "invalid JSON")
@@ -594,12 +690,26 @@ impl<B: Backends, S: CallSlots> AsyncBackend for RouterBackend<'_, B, S> {
             }
             _ => response.body,
         };
+        if let Some(text) = response.markdown {
+            body = Value::String(*text);
+        }
+        if let Some(policy) = self.model_read {
+            policy.redact(&mut body);
+        }
+        // A run view can include a live browser claim. Only the server's
+        // confirmed report sequence needs its own POST response.
+        if self.assistant.is_some()
+            && let Some(steps) = body.get_mut("steps").and_then(Value::as_array_mut)
+        {
+            for step in steps {
+                if let Some(map) = step.as_object_mut() {
+                    map.remove("claim");
+                }
+            }
+        }
         if (200..300).contains(&response.status) {
             Ok(HttpReply {
-                body: match response.markdown {
-                    Some(text) => Value::String(*text),
-                    None => body,
-                },
+                body,
                 etag: response.etag,
             })
         } else {

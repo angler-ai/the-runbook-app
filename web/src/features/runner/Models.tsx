@@ -1,3 +1,9 @@
+import {
+  assistantModel,
+  assistantProvider,
+  recommendedModel,
+  effortLabel,
+} from '../assistant/profile';
 import { UsedBy } from './UsedBy';
 import { useState, type ReactNode } from 'react';
 import { Cpu, Plus } from 'lucide-react';
@@ -175,6 +181,7 @@ const priceFields = [
 ] as const;
 
 export function Models({
+  assistantPreset,
   status,
   org,
   editable,
@@ -184,13 +191,16 @@ export function Models({
   org: string;
   editable: boolean;
   projects: Project[];
+  assistantPreset?: boolean;
 }) {
   const providers = useRunnerQuery<Items<Provider>>(status, '/providers');
   const profiles = useRunnerQuery<Items<Profile>>(status, '/profiles');
   const credentials = useRunnerQuery<Items<Credential>>(status, '/credentials', editable);
   const [editor, setEditor] = useState<
-    { kind: 'provider'; item?: Provider } | { kind: 'profile'; item?: Profile; provider?: Provider }
-  >();
+    | undefined
+    | { kind: 'provider'; item?: Provider }
+    | { kind: 'profile'; item?: Profile; provider?: Provider; assistant?: boolean }
+  >(assistantPreset && editable ? { kind: 'profile', assistant: true } : undefined);
   const { root, scoped } = useRunnerRoot();
   // Several runners: the providers (and their profiles) of this runner's kind.
   const options = (providers.data?.items ?? []).filter(
@@ -353,7 +363,10 @@ export function Models({
                 ),
                 options.find((provider) => provider.id === profile.provider_id)?.name ??
                   'Unavailable provider',
-                <span className="font-mono text-xs wrap-anywhere">{profile.model}</span>,
+                <div>
+                  <span className="font-mono text-xs wrap-anywhere">{profile.model}</span>
+                  <p className="text-xs text-fg-muted">{effortLabel(profile.options?.effort)}</p>
+                </div>,
                 <StatusPill
                   status={profile.verified_at ? 'succeeded' : 'pending'}
                   label={profile.verified_at ? 'Verified' : 'Unverified'}
@@ -391,7 +404,9 @@ export function Models({
               <DialogDescription>
                 {editor.kind === 'provider'
                   ? 'Set up an endpoint and token prices for budgeting.'
-                  : 'Choose a provider and model for your agents.'}
+                  : editor.assistant
+                    ? 'Choose a provider and model for the assistant.'
+                    : 'Choose a provider and model for your agents.'}
               </DialogDescription>
             </DialogHeader>
             {editor.kind === 'provider' ? (
@@ -404,15 +419,26 @@ export function Models({
                 close={() => setEditor(undefined)}
                 onCreated={(provider) => setEditor({ kind: 'profile', provider })}
               />
+            ) : editor.assistant && (providers.isPending || credentials.isPending) ? (
+              <p role="status">Loading providers…</p>
             ) : (
               <ProfileForm
+                assistant={editor.assistant}
                 initial={editor.item}
                 status={status}
                 projects={projects}
                 providers={
-                  options.some((item) => item.id === editor.provider?.id) || !editor.provider
-                    ? options
-                    : [...options, editor.provider]
+                  editor.assistant
+                    ? options.filter((provider) =>
+                        assistantProvider(
+                          provider,
+                          credentials.data?.items,
+                          root ? [root.key] : status.groups.map((group) => group.id),
+                        ),
+                      )
+                    : options.some((item) => item.id === editor.provider?.id) || !editor.provider
+                      ? options
+                      : [...options, editor.provider]
                 }
                 suggested={editor.provider}
                 close={() => setEditor(undefined)}
@@ -972,6 +998,7 @@ function ProviderForm({
 }
 
 function ProfileForm({
+  assistant,
   initial,
   status,
   projects,
@@ -979,6 +1006,7 @@ function ProfileForm({
   suggested,
   close,
 }: {
+  assistant?: boolean;
   initial?: Profile;
   status: RunnerStatus;
   projects: Project[];
@@ -986,8 +1014,17 @@ function ProfileForm({
   suggested?: Provider;
   close(): void;
 }) {
-  const [providerId, setProvider] = useState(initial?.provider_id ?? suggested?.id ?? '');
+  const preset = assistant
+    ? providers.find((p) => p.models.some((m) => recommendedModel(m.id)))
+    : undefined;
+  const [providerId, setProvider] = useState(
+    initial?.provider_id ?? suggested?.id ?? preset?.id ?? '',
+  );
   const provider = providers.find((item) => item.id === providerId);
+  const model = assistant ? provider?.models.find((m) => recommendedModel(m.id))?.id : undefined;
+  const sharing: Share | undefined = assistant
+    ? { projects: 'all' }
+    : (initial?.sharing ?? suggested?.sharing);
   return (
     <ModelForm
       status={status}
@@ -1026,12 +1063,16 @@ function ProfileForm({
             ...(tokens && { max_output_tokens: tokens }),
             ...(bytes && { max_response_bytes: bytes }),
           },
-          sharing: readShare(data, 'sharing', initial?.sharing ?? suggested?.sharing, projects),
+          sharing: readShare(data, 'sharing', sharing, projects),
         };
       }}
     >
       <Field label="Profile name">
-        <Input name="name" defaultValue={initial?.name} placeholder="fast" />
+        <Input
+          name="name"
+          defaultValue={assistant ? 'Assistant' : initial?.name}
+          placeholder="fast"
+        />
       </Field>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Provider">
@@ -1054,10 +1095,19 @@ function ProfileForm({
             name="model"
             className={selectClasses}
             defaultValue={
-              initial?.model ?? (suggested?.id === providerId ? suggested.models[0]?.id : '') ?? ''
+              assistant
+                ? (model ?? assistantModel)
+                : (initial?.model ??
+                  (suggested?.id === providerId ? suggested.models[0]?.id : '') ??
+                  '')
             }
           >
             <option value="">Choose model</option>
+            {assistant && !model && (
+              <option value={assistantModel} disabled>
+                {assistantModel}
+              </option>
+            )}
             {provider?.models.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.id}
@@ -1069,7 +1119,7 @@ function ProfileForm({
           <select
             name="effort"
             className={selectClasses}
-            defaultValue={String(initial?.options?.effort ?? '')}
+            defaultValue={assistant ? 'low' : String(initial?.options?.effort ?? '')}
           >
             <option value="">Provider default</option>
             <option value="low">Low</option>
@@ -1095,7 +1145,13 @@ function ProfileForm({
           />
         </Field>
       </details>
-      <ShareFields projects={projects} initial={initial?.sharing ?? suggested?.sharing} />
+      {assistant && !model && (
+        <p className="text-sm text-fg-muted">
+          Add {assistantModel} and its prices to a provider shared with every project, then reopen
+          this form.
+        </p>
+      )}
+      <ShareFields projects={projects} initial={sharing} />
     </ModelForm>
   );
 }

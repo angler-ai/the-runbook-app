@@ -443,7 +443,7 @@ pub(super) fn protect(name: &str, mut result: Outcome) -> Outcome {
         && result
             .data
             .as_ref()
-            .is_some_and(|v| v.to_string().len() > 256 * 1024)
+            .is_some_and(|v| v.to_string().len() > crate::render::RESULT_JSON_BYTES)
     {
         return Outcome {
             is_error: true,

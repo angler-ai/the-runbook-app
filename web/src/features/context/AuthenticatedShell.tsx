@@ -18,6 +18,8 @@ import { dataSummary } from '../execution/runIdentity';
 import { useExecutionSearch } from '../executions/hooks';
 import { useFunctionsAvailable } from '../functions/api';
 import { useInbox } from '../inbox/hooks';
+import { AssistantHost } from '../assistant/AssistantHost';
+import { Assistant } from '../assistant/Assistant';
 import { PaletteHost } from '../palette/PaletteHost';
 import { CreateProjectDialog } from '../admin/CreateProjectDialog';
 import { StartRunDialog } from '../start/StartRunDialog';
@@ -89,6 +91,7 @@ function ShellChrome({ children }: { children?: ReactNode }) {
   const params = useParams({ strict: false }) as {
     project?: string;
     exe?: string;
+    rb?: string;
     function?: string;
     agent?: string;
     step?: string;
@@ -457,6 +460,14 @@ function ShellChrome({ children }: { children?: ReactNode }) {
       }
     : undefined;
 
+  const runbookId = params.exe
+    ? (executionDocument.data?.header.runbook_id ?? crumbRun?.runbook_id)
+    : undefined;
+  const pageBook = paletteRunbooks.data?.find((book) =>
+    runbookId
+      ? book.runbook_id === runbookId
+      : !!params.rb && (book.runbook_id === params.rb || book.slug === params.rb),
+  );
   const crumbs = shellBreadcrumbs(
     pathname,
     current,
@@ -479,6 +490,7 @@ function ShellChrome({ children }: { children?: ReactNode }) {
       )}
       <WelcomeDialog />
       <AppShell
+        className="xl:has-[[data-assistant-trigger][data-state=open]]:pr-[420px]"
         sidebar={sidebar}
         rail={root ? undefined : rail}
         breadcrumbs={
@@ -493,16 +505,57 @@ function ShellChrome({ children }: { children?: ReactNode }) {
           />
         }
         topBarActions={
-          <a
-            href="https://docs.therunbook.app/"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex size-11 items-center justify-center rounded-md text-fg-muted hover:bg-hover hover:text-fg sm:size-8"
-            aria-label="Help (opens in a new tab)"
-            title="Help"
-          >
-            <CircleHelp className="size-[17px]" aria-hidden="true" />
-          </a>
+          <>
+            {orgId && (
+              <Assistant
+                key={orgId}
+                org={orgId}
+                navigate={(href) => void navigate({ href })}
+                catalog={{
+                  projects,
+                  scopes: me.data?.credential.scopes ?? [],
+                  functions,
+                  runner: runner.data,
+                  providerTypes: runnerProviders.data?.items.map((p) => p.type),
+                }}
+                runbookTitle={
+                  pageBook?.title ?? pageBook?.slug ?? crumbRun?.runbook_slug ?? undefined
+                }
+                functionName={params.function}
+                agent={
+                  params.agent
+                    ? { id: params.agent, name: runnerDetail || params.agent }
+                    : undefined
+                }
+                context={{
+                  path: pathname,
+                  project_id: params.exe
+                    ? (executionDocument.data?.header.project_id ?? undefined)
+                    : fromPage
+                      ? current?.id
+                      : undefined,
+                  runbook_id: runbookId ?? pageBook?.runbook_id,
+                  execution_id: params.exe,
+                  step_run_id:
+                    params.step ??
+                    executionDocument.data?.sections.find(
+                      (s) =>
+                        s.step_run_id === location.search.step || s.path === location.search.step,
+                    )?.step_run_id,
+                }}
+              />
+            )}
+            <a
+              href="https://docs.therunbook.app/"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex size-11 items-center justify-center rounded-md text-fg-muted hover:bg-hover hover:text-fg sm:size-8"
+              aria-label="Help (opens in a new tab)"
+              title="Help"
+            >
+              <CircleHelp className="size-[17px]" aria-hidden="true" />
+            </a>
+          </>
         }
         searchTrigger={
           <PaletteHost
@@ -753,7 +806,9 @@ export function projectRoute(id: string) {
 export function AuthenticatedShell({ children }: { children?: ReactNode }) {
   return (
     <OrgProvider>
-      <ShellChrome>{children}</ShellChrome>
+      <AssistantHost>
+        <ShellChrome>{children}</ShellChrome>
+      </AssistantHost>
     </OrgProvider>
   );
 }

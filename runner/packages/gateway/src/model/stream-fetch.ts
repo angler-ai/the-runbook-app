@@ -33,9 +33,24 @@ export function definitiveProviderRejection(status: number | undefined): boolean
   return status !== undefined && status >= 400 && status < 600;
 }
 
+// The SDK's normalized usage retains only the sum of both write tiers.
+export type CacheCreation = { ephemeral_5m_input_tokens: number; ephemeral_1h_input_tokens: number };
+export type UsageObserver = (model: string | undefined, usage: LanguageModelV4Usage, creation?: CacheCreation) => void;
+interface WireUsage {
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
+  cache_creation?: CacheCreation;
+  input_tokens?: number;
+  prompt_tokens?: number;
+  output_tokens?: number;
+  completion_tokens?: number;
+  prompt_tokens_details?: { cached_tokens?: number };
+  completion_tokens_details?: { reasoning_tokens?: number };
+}
+
 // Observe wire activity before the SDK drops pings or coalesces provider events.
 export function observeProviderFetch(fetcher: typeof fetch, activity: () => void,
-  observe: (model: string | undefined, usage: LanguageModelV4Usage) => void, dispatched?: () => void, maxBytes = MAX_RESPONSE_BYTES, respond?: (status: number) => void): typeof fetch {
+  observe: UsageObserver, dispatched?: () => void, maxBytes = MAX_RESPONSE_BYTES, respond?: (status: number) => void): typeof fetch {
   return async (input, init) => {
     init?.signal?.throwIfAborted();
     dispatched?.();
@@ -60,11 +75,8 @@ export function observeProviderFetch(fetcher: typeof fetch, activity: () => void
           modelVersion?: string;
           usageMetadata?: { promptTokenCount?: number; cachedContentTokenCount?: number;
             candidatesTokenCount?: number; thoughtsTokenCount?: number };
-          usage?: Record<string, number> & {
-            prompt_tokens_details?: { cached_tokens?: number };
-            completion_tokens_details?: { reasoning_tokens?: number };
-          };
-          message?: { model?: string; usage?: Record<string, number> };
+          usage?: WireUsage;
+          message?: { model?: string; usage?: WireUsage };
         };
         model = event.message?.model ?? event.model ?? model;
         if (event.modelVersion) model = event.modelVersion;
@@ -86,11 +98,13 @@ export function observeProviderFetch(fetcher: typeof fetch, activity: () => void
         fresh = usage.input_tokens ?? (usage.prompt_tokens === undefined ? fresh : usage.prompt_tokens - (read ?? 0));
         output = usage.output_tokens ?? usage.completion_tokens ?? output;
         if (fresh === undefined && read === undefined && write === undefined && output === undefined) return;
-        observe(model, {
+        const partial = {
           inputTokens: { total: fresh === undefined && read === undefined && write === undefined
             ? undefined : (fresh ?? 0) + (read ?? 0) + (write ?? 0), noCache: fresh, cacheRead: read, cacheWrite: write },
           outputTokens: { total: output, text: undefined, reasoning: event.usage?.completion_tokens_details?.reasoning_tokens },
-        });
+        };
+        if (usage.cache_creation) observe(model, partial, usage.cache_creation);
+        else observe(model, partial);
       } catch {
         // The SDK owns parsing and reporting malformed upstream events.
       }

@@ -236,6 +236,8 @@ pub struct AnalyticsPeriod {
     pub duration_p95_ms: Option<f64>,
     pub model_usd: f64,
     pub compute_usd: f64,
+    #[serde(default)]
+    pub assistant_usd: f64,
     pub total_usd: f64,
     pub cost_per_run_usd: Option<f64>,
     pub input_tokens: u64,
@@ -261,6 +263,8 @@ pub struct AnalyticsPoint {
     pub cancelled: u64,
     pub model_usd: f64,
     pub compute_usd: f64,
+    #[serde(default)]
+    pub assistant_usd: f64,
     pub total_usd: f64,
 }
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -286,6 +290,8 @@ pub struct AnalyticsItem {
     pub duration_p95_ms: Option<f64>,
     pub model_usd: f64,
     pub compute_usd: f64,
+    #[serde(default)]
+    pub assistant_usd: f64,
     pub total_usd: f64,
     pub cost_per_run_usd: Option<f64>,
     pub share: f64,

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { withTransaction } from '@runbook/runner-shared/db';
-import { budgetBuckets, dollars, lockBuckets, micros, type BudgetContext, type Level, type Period } from './buckets.ts';
+import { budgetBuckets, dollars, lockBuckets, micros, type AssistantBudget, type BudgetContext, type Level, type Period } from './buckets.ts';
 
 export class CapExceeded extends Error {
   readonly level: Level;
@@ -47,13 +47,13 @@ export async function tryReserve(...args: Parameters<typeof reserveInTransaction
   }
 }
 
-export async function reserveInTransaction(client: pg.PoolClient, context: BudgetContext, amount: number,
+export async function reserveInTransaction(client: pg.PoolClient, context: BudgetContext | AssistantBudget, amount: number,
   kind: 'model' | 'compute' | 'admission', now: Date, minimum?: number, headroom = 0, upper?: number): Promise<{ reservation_id: string; amount_usd?: number }> {
   let requested = micros(amount, 'ceil');
   const floor = minimum === undefined ? requested : micros(minimum, 'ceil');
   const protectedRoom = micros(headroom, 'ceil');
   if (floor > requested) throw new Error('minimum exceeds reservation');
-  const admission = kind === 'model' ? (await client.query<{ id: string; bucket_ids: string[]; amount_usd: string }>(
+  const admission = kind === 'model' && !('userId' in context) ? (await client.query<{ id: string; bucket_ids: string[]; amount_usd: string }>(
     `SELECT id, bucket_ids, amount_usd FROM ledger_reservations
      WHERE step_run_id = $1 AND runner_id = $2 AND kind = 'admission' AND status = 'reserved'
      ORDER BY id FOR UPDATE`, [context.stepId, context.runnerId],
@@ -67,7 +67,7 @@ export async function reserveInTransaction(client: pg.PoolClient, context: Budge
       `INSERT INTO ledger_buckets(id, level, key, period, period_start, group_id, runner_id, cap_usd, alert_threshold_percent)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING`,
       [row.id, row.level, row.key, row.period, row.start,
-        ['org', 'project', 'agent', 'run', 'environment'].includes(row.level) ? null : context.groupId,
+        ['step', 'group'].includes(row.level) ? context.groupId : null,
         row.level === 'step' ? context.runnerId : null,
         row.cap === null ? null : dollars(micros(row.cap, 'floor')), row.threshold],
     );

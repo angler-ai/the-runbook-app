@@ -12,7 +12,7 @@ const runtime = { profile: 'python@3.12', release: '3.12.16', interpreter_path: 
 const digest = 'sha256:' + 'a'.repeat(64);
 const source = 'print("hello")';
 
-function fixture(timeoutMs: number, deadlineMs: number) {
+function fixture(timeoutMs: number, deadlineMs: number, settlements: unknown[] = []) {
   const claims = {
     kind: 'capability', sub: 'step', runner_id: 'runner', group_id: 'group', project_id: 'project', claim_id: 'claim',
     generation: 1, exp: Math.floor(deadlineMs / 1000) + 3600, step_deadline_ms: deadlineMs, timeout_ms: timeoutMs,
@@ -23,12 +23,13 @@ function fixture(timeoutMs: number, deadlineMs: number) {
   } as unknown as GrantClaims;
   const verifier = { verifyCapability: async () => claims };
   const timeout_s = timeoutMs / 1000;
-  vi.stubGlobal('fetch', async (url: string) => {
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const path = new URL(url).pathname;
     if (path === '/internal/functions/environment') {
       return Response.json({ image: `registry.example/python@${digest}`, runtime, timeout_s: 300, egress: null, vcpu: 1 });
     }
     if (path === '/internal/compute/rates') return Response.json({ vcpu_per_second_usd: 0, gib_per_second_usd: 0, timeout_s });
+    if (path === '/internal/ledger/settle') settlements.push(JSON.parse(String(init.body)));
     if (path === '/internal/ledger/reserve') return Response.json({ reservation_id: 'hold' });
     return new Response(null, { status: 204 });
   });
@@ -112,4 +113,62 @@ it('never runs past the core deadline, which still bounds provisioning and run t
   } finally {
     for (const entry of service.live.values()) clearTimeout(entry.timer);
   }
+});
+
+it('rejects a start that finishes verification after the controller starts teardown', async () => {
+  const { verifier } = fixture(30_000, Date.now() + 600_000);
+  const { backend, calls } = coldBackend(0);
+  const service = sandboxService(backend, config, verifier, () => {}, { kubernetes: true });
+  const start = create(service);
+  service.stopCreating();
+  await expect(start).rejects.toMatchObject({ status: 503, code: 'sandbox.shutting_down' });
+  expect(calls).toHaveLength(0);
+});
+
+it('never releases a hold for reuse if the pod create response went missing', async () => {
+  const settlements: unknown[] = [];
+  const { verifier } = fixture(30_000, Date.now() + 600_000, settlements);
+  const json = vi.fn().mockRejectedValue(new TypeError('connection reset after POST'));
+  const backend = new KubernetesSandboxBackend({ json } as never, 'registry.example/helper@' + digest);
+  const service = sandboxService(backend, config, verifier, () => {}, { kubernetes: true });
+  await expect(create(service)).rejects.toMatchObject({ code: 'sandbox.unavailable' });
+  expect(json.mock.calls[0]?.[0]).toBe('POST');
+  expect(settlements).toHaveLength(0);
+});
+
+it.each(['confirmed', 'unknown', 'running'] as const)('handles a %s worker launch failure before publishing readiness', async mode => {
+  const settlements: { unused?: boolean; usage: { vcpu_seconds: number } }[] = [];
+  const { verifier, claims } = fixture(30_000, Date.now() + 600_000, settlements);
+  delete claims.function;
+  const { backend } = coldBackend(0);
+  Object.assign(backend, {
+    image: 'image',
+    start: async (...args: Parameters<KubernetesSandboxBackend['start']>) => {
+      if (mode === 'running') args[7]!({ vcpu: 0.5, gib: 0.5 }, Date.now() - 2000);
+      throw new Error('lost start');
+    },
+    destroy: async () => { if (mode === 'unknown') throw new Error('cleanup unconfirmed'); },
+  });
+  const service = sandboxService(backend, config, verifier, () => {}, { kubernetes: true });
+  const route = service.routes.find(r => r.path === '/internal/sandboxes')!;
+  await expect(route.handle({ caller: 'worker', params: {},
+    body: { capability: 'grant', size: 'small', image: 'image' } })).rejects.toMatchObject({ code: 'sandbox.unavailable' });
+  if (mode === 'unknown') expect(settlements).toHaveLength(0);
+  if (mode === 'confirmed') expect(settlements).toMatchObject([{ unused: true, usage: { vcpu_seconds: 0 } }]);
+  if (mode === 'running') expect(settlements[0]?.usage.vcpu_seconds).toBeGreaterThanOrEqual(1);
+});
+
+it('does not advertise a retry or take another hold when the API lacks exclusive compute', async () => {
+  const { verifier, id } = fixture(30_000, Date.now() + 600_000);
+  const { backend, calls } = coldBackend(0);
+  const service = sandboxService(backend, config, verifier, () => {}, { kubernetes: true });
+  const request = { method: 'POST', headers: { 'x-runbook-capability': 'grant' } };
+  const renew = service.routes.find(r => r.path.endsWith('/renew'))!;
+  await expect(renew.handle({ caller: 'worker', params: { id }, request,
+    body: { check_retry: true } })).rejects.toMatchObject({ status: 410, code: 'sandbox.gone' });
+  const route = service.routes.find(r => r.path === '/internal/functions')!;
+  await expect(route.handle({ caller: 'worker', params: {}, request,
+    body: { retry: true, source, stdin: JSON.stringify({ inputs: {}, operation: null }) } }))
+    .rejects.toMatchObject({ code: 'sandbox.retry_unsupported' });
+  expect(calls).toHaveLength(0);
 });

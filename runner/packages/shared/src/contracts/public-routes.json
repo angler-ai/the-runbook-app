@@ -3,6 +3,31 @@
   "prefix": "/runner/v1",
   "routes": [
     {
+      "method": "POST",
+      "path": "/runner/v1/assistant/stream",
+      "scope": "runner:admin",
+      "sensitive": false,
+      "mfa_reason": "Read under runner authorization",
+      "sse": true,
+      "core_only": true
+    },
+    {
+      "method": "GET",
+      "path": "/runner/v1/assistant/calls/{call_id}",
+      "scope": "runner:read",
+      "sensitive": false,
+      "mfa_reason": "Read under runner authorization",
+      "core_only": true
+    },
+    {
+      "method": "POST",
+      "path": "/runner/v1/assistant/check",
+      "scope": "runner:admin",
+      "sensitive": false,
+      "mfa_reason": "Read under runner authorization",
+      "core_only": true
+    },
+    {
       "method": "GET",
       "path": "/runner/v1/groups",
       "scope": "runner:read",

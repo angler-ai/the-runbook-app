@@ -4,6 +4,18 @@
 include!("src/rollback_floor.rs");
 
 fn main() {
+    // libtest's --include-ignored would otherwise count a disabled
+    // interoperability test as a success. Only register it when enabled.
+    println!("cargo:rerun-if-env-changed=RUNBOOK_ASSISTANT_INTEROP");
+    println!("cargo:rustc-check-cfg=cfg(assistant_interop)");
+    if std::env::var("RUNBOOK_ASSISTANT_INTEROP").as_deref() == Ok("1") {
+        println!("cargo:rustc-cfg=assistant_interop");
+    } else if std::env::var_os("DATABASE_URL").is_some() {
+        println!(
+            "cargo:warning=SKIPPED assistant interop::real_runner (set RUNBOOK_ASSISTANT_INTEROP=1 to enable)"
+        );
+    }
+
     // The native edition's stores: the server's tables and the sign-in
     // service's (applied when `serve` starts it). A missing directory is an
     // error, so a build can never report a floor computed from less.

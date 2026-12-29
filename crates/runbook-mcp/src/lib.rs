@@ -6,9 +6,11 @@
 //! The server is stateless: it keeps no MCP session, tools/call works on a
 //! fresh connection, and claims travel in tool arguments.
 pub mod access;
+pub mod assistant;
 pub mod backend;
 pub mod catalog;
 pub mod control;
+mod graph;
 pub mod logs;
 pub mod ops;
 pub mod render;

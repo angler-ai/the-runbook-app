@@ -10,9 +10,9 @@ import type pg from 'pg';
 import type { CapabilityVerifier } from '@runbook/runner-shared/capability';
 import type { Delivery, GrantClaims, Label } from '@runbook/runner-shared/contracts/core';
 import { validConnectionLimits, MAX_TRANSCRIPT_BYTES, TRANSCRIPT_ROLES, type TranscriptRole, type EgressPolicy, type ToolCallRecord } from '@runbook/runner-shared/contracts/internal';
-import { claudeSettings, type ClaudeEffort } from '@runbook/runner-shared/claude-settings';
+import { claudeSettings } from '@runbook/runner-shared/claude-settings';
 import { vertexBinding } from '@runbook/runner-shared/vertex-binding';
-import { modelCachePricing } from '@runbook/runner-shared/model-pricing';
+import { pricedProfile, type ProfileRow } from '@runbook/runner-shared/model-pricing';
 import { functionLimits } from '@runbook/runner-shared/contracts/function';
 import { HttpError, type Route } from '@runbook/runner-shared/http';
 import { environmentCredentialId, isCredentialFile } from '@runbook/runner-shared/credential-source';
@@ -21,24 +21,6 @@ import { appendAudit } from '@runbook/runner-shared/audit';
 import { CREDENTIAL_TYPES, type CredentialType } from '@runbook/runner-shared/credential-types';
 import { approvedImage, clusterApproved, environmentPin, registryList, seedEnvironment } from './environments.ts';
 import { sharedWith, validateEgress, type AgentConfig } from './agents.ts';
-
-interface ProfileRow {
-  id: string;
-  name: string;
-  model: string;
-  options: { max_output_tokens?: unknown; max_response_bytes?: number; effort?: ClaudeEffort };
-  sharing: unknown;
-  provider_sharing: unknown;
-  type: string;
-  endpoint: string;
-  verification: string;
-  credential_id: string | null;
-  attached_binding_id: string | null;
-  auth: string;
-  project_id: string | null;
-  region: string | null;
-  models: { id?: unknown; input_usd_per_million?: unknown; output_usd_per_million?: unknown; cached_usd_per_million?: number; cache_write_usd_per_million?: number }[];
-}
 
 function denied(): never {
   throw new HttpError(403, 'gateway.resource_unavailable', 'gateway resource unavailable');
@@ -249,32 +231,7 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
     if (!credentialId || (attached ? binding?.endpoint !== row.endpoint ||
         (claims.reach === 'read' && !claims.connections?.includes(credentialId)) :
       !allowsCredential(await labels(claims, config, 'model', credentialId), credentialId, claims.destructive))) denied();
-    const multiplier = binding && binding.region !== 'global' ? 1.1 : 1;
-    const prices = (item: ProfileRow['models'][number]) => {
-      const input = Number(item.input_usd_per_million) * multiplier;
-      return { inputUsdPerMillion: input, outputUsdPerMillion: Number(item.output_usd_per_million) * multiplier,
-        ...modelCachePricing(row.type, String(item.id), input,
-          item.cached_usd_per_million === undefined ? undefined : item.cached_usd_per_million * multiplier,
-          item.cache_write_usd_per_million === undefined ? undefined : item.cache_write_usd_per_million * multiplier) };
-    };
-    const model = Array.isArray(row.models) ? row.models.find((item) => item.id === row.model) : undefined;
-    const limit = row.options.max_output_tokens ?? config.limits?.max_tokens;
-    if (!model || typeof model.input_usd_per_million !== 'number' ||
-        typeof model.output_usd_per_million !== 'number' ||
-        !Number.isFinite(model.input_usd_per_million) || model.input_usd_per_million < 0 ||
-        !Number.isFinite(model.output_usd_per_million) || model.output_usd_per_million < 0 ||
-        typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit <= 0 ||
-        !Number.isSafeInteger(config.limits?.max_tokens) || config.limits.max_tokens <= 0) denied();
-    return { id: row.id, verification: row.verification, name: row.name, effort: row.options.effort, credentialId,
-      provider: row.type, model: row.model, endpoint: row.endpoint, ...(binding && { vertexBinding: binding }),
-      ...prices(model),
-      servedPrices: row.models.filter((item) => typeof item.id === 'string' &&
-        typeof item.input_usd_per_million === 'number' && typeof item.output_usd_per_million === 'number').map((item) => ({
-        model: item.id, ...prices(item),
-      })),
-      ...(Number.isSafeInteger(row.options.max_response_bytes) && row.options.max_response_bytes! > 0 &&
-        { maxResponseBytes: row.options.max_response_bytes }),
-      maxOutputTokens: Math.min(limit, config.limits.max_tokens, claims.max_tokens ?? Infinity) };
+    return pricedProfile(row, credentialId, binding, config.limits?.max_tokens, claims.max_tokens) ?? denied();
   }
 
   return [{

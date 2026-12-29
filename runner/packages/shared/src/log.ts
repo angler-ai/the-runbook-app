@@ -9,7 +9,7 @@ import { loadRedaction } from './redact.ts';
 import { findSecretShapedValues } from './secret-shape.ts';
 
 let redact = (text: string) => findSecretShapedValues(text).length ? '[REDACTED]' : text;
-const allowedField = /^(?:org_id|project_id|run_id|step_run_id|runner_id|group_id|release_id|credential_id|reservation_id|server_id|component|method|path|status|provider_status|ms|code|error|error_class|provider|model|field|version|expires_at|attempt|delay_ms|reason|ok|host|service_account|scopes|port|max|acquire_timeout_ms|count|fingerprint)$/;
+const allowedField = /^(?:org_id|project_id|run_id|step_run_id|runner_id|group_id|release_id|credential_id|reservation_id|server_id|component|method|path|status|provider_status|provider_request_id|ms|code|error|error_class|provider|model|field|version|expires_at|attempt|delay_ms|reason|ok|host|service_account|scopes|port|max|acquire_timeout_ms|count|fingerprint)$/;
 
 export async function initLogRedaction() {
   const core = await loadRedaction();
@@ -77,7 +77,7 @@ export function createLogger(role: string, base: LogFields = {}): Logger {
     };
     if (level === 'warn' || level === 'error') {
       const key = JSON.stringify([role, level, message, safeFields.code, safeFields.reason, safeFields.error_class,
-        safeFields.method, safeFields.path, safeFields.status, safeFields.step_run_id, safeFields.credential_id,
+        safeFields.method, safeFields.path, safeFields.status, safeFields.provider_request_id, safeFields.step_run_id, safeFields.credential_id,
         safeFields.release_id, safeFields.runner_id]);
       const existing = warningWindows.get(key);
       if (existing) {

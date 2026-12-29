@@ -46,3 +46,47 @@ Model requests use estimated tokens and the expected cache price. While a
 response is outstanding or its cost is provisional, a simultaneous call
 must leave room for the earlier prompt at the highest input and cache rate,
 including the long-context tier and its full output allowance.
+
+## Assistant calls
+
+Under **Organization settings > Assistant**, set daily and monthly caps for
+the organization and a daily cap per person. Each call must fit all three
+caps and the runner's organization and group budgets. The runner reserves
+the full prompt at the highest applicable rate and the maximum output
+before contacting the provider. Assistant calls use no worker slot.
+
+The Budgets API shows administrators the assistant's organization caps
+from the most recent reservation in each period. Individual usage stays on
+the assistant usage page. If a connection breaks, the gateway stops the
+model call and settles it using the available usage. A partial report is
+provisional. If the provider reported nothing after dispatch, the full
+reservation counts until reconciliation.
+
+A provider rejection before output with no usage releases the reservation
+at zero cost. The gateway settles it before sending the final `done` event.
+
+### Claude prompt caching
+
+For Claude API and Vertex assistant calls, the gateway caches the shared
+tools and system instructions for one hour. It marks the latest user
+message and the two most recent tool results for five minutes. The longer
+lifetime comes first, as required by
+[Claude prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
+
+The runner counts each write once using the provider's breakdown by
+lifetime. Five-minute writes cost 1.25 times the input price. One-hour
+writes default to twice the input price. A configured cache write rate
+equal to 1.25 times input is the five-minute rate, as in the Sonnet preset.
+Other configured rates replace the one-hour price. If mixed writes lack
+a reliable breakdown, the higher rate applies provisionally.
+
+For example, take four global Opus 5.6 calls less than five minutes apart,
+starting with a cold 12,000-token shared prefix. Assume each call adds
+2,000 conversation tokens and generates 500 output tokens. With prices
+per million of $4 for input, $20 for output, $0.20 for cache reads, $8
+for one-hour writes and $5 for five-minute writes, the turn costs
+**$0.1856**. That covers 12,000 one-hour writes, 8,000 five-minute writes,
+48,000 reads and 2,000 output tokens. At one hour for all the same writes,
+it would cost **$0.2096**. The previous policy also left the initial user
+message uncached on the first call, bringing that example to **$0.2172**.
+Actual savings depend on prefix reuse and time between calls.

@@ -139,7 +139,7 @@ export class Renewer {
       delivery_state: 'pending' | 'acknowledged' | null;
       created_at: Date;
       expires_at: Date;
-    }>(`SELECT * FROM releases WHERE status = 'live' AND expires_at > $1`, [this.d.now()]);
+    }>(`SELECT * FROM releases WHERE status = 'live' AND expires_at > $1 AND NOT (claim_id IS NULL AND step_run_id LIKE 'assistant:%')`, [this.d.now()]);
     for (const r of rows) {
       if (r.delivery_state === 'pending') {
         await this.withdrawUndelivered(r.id, r.step_run_id, r.credential_id, r.group_id, r.runner_id);
@@ -335,6 +335,11 @@ export class Renewer {
   }
 
   private async pass(): Promise<void> {
+    // Single-call releases have no grant to renew. The gateway also expires
+    // them locally if runner-api died before it could request removal.
+    await this.d.pool.query(`UPDATE releases SET status='expired',ended_at=expires_at
+      WHERE status='live' AND claim_id IS NULL AND step_run_id LIKE 'assistant:%' AND expires_at <= $1`, [this.d.now()])
+      .catch(() => this.d.log.error('could not expire assistant releases'));
     await this.retryRemovals().catch((error: unknown) =>
       this.d.log.error('could not read pending material removals', errorFields(error)));
     if (this.live.size === 0) {

@@ -2,6 +2,7 @@
 mod actors;
 mod analytics;
 mod archives;
+mod assistant;
 mod auth;
 mod authoring;
 mod credentials;
@@ -41,6 +42,8 @@ pub fn openapi() -> Value {
     register!(requests; InboxPage);
     register!(requests; function_runs::FunctionRunPage,function_runs::FunctionRunDetail);
     register!(requests; run_metrics::RunMetrics,run_metrics::MetricValues);
+    use assistant_api::*;
+    register!(requests; AssistantSettings,AssistantSettingsView,AssistantConversations,AssistantConversation,AssistantInput,AssistantDecision,AssistantUsage,AssistantEvent);
     register!(requests; analytics_api::FunctionCapacity, analytics_api::CostReportSettings, analytics_api::AnalyticsRuns, analytics_api::AnalyticsSummary, analytics_api::AnalyticsSeries, analytics_api::AnalyticsBreakdown);
     register!(requests; TriggerResponse);
     register!(requests; SlackAppRequest,SlackAppRecord,SlackAppList,SlackAppSummaries,SlackManifestRequest,SlackManifestPreview,SlackConnectionTest);
@@ -78,6 +81,13 @@ pub fn openapi() -> Value {
     ] {
         let required = schemas[name]["required"].as_array_mut().unwrap();
         required.extend(fields.iter().map(|key| json!(key)));
+    }
+    // Older servers omit assistant spend. Keep it optional in generated clients.
+    for name in ["AnalyticsItem", "AnalyticsPoint", "AnalyticsPeriod"] {
+        schemas[name]["properties"]["assistant_usd"]
+            .as_object_mut()
+            .unwrap()
+            .remove("default");
     }
     git_sync::describe_sync(&mut schemas);
 
@@ -958,6 +968,7 @@ pub fn openapi() -> Value {
     auth::cookie_alternatives(&mut paths);
     mfa::register(&mut paths);
     analytics::register(&mut paths);
+    assistant::register(&mut paths, &mut schemas);
     git_sync::register(&mut paths);
     json!({
         "openapi":"3.1.0",

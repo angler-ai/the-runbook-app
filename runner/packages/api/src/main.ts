@@ -1,3 +1,5 @@
+import { assistantLedger, recoverCalls } from './ledger/assistant.ts';
+import { assistantRequest } from './resources/assistant.ts';
 import { sweepConfig } from './resources/config-retention.ts';
 import { syncAudit } from './ledger/audit-sync.ts';
 import { noticeRouting, refreshNotices } from './ledger/notices.ts';
@@ -66,6 +68,7 @@ export async function main(): Promise<void> {
     callerRunners: config.anthropicRunnerId ? { anthropic: config.anthropicRunnerId, 'anthropic-sandbox': config.anthropicRunnerId } : {},
     routes: [
       ...schedule.routes,
+      ...assistantLedger(ledger,orgId,flushAlerts),
       ...gatewayResources(db, verifier, orgId),
       ...functionEnvironmentRoutes(db, orgId, verifier),
       sandboxMeterRoute(ledger),
@@ -89,7 +92,9 @@ export async function main(): Promise<void> {
       .catch(() => log.error('directory sync failed'));
     return previousSync;
   };
-  const server = createApiServer(assertion, publicResources(db, config, sync, directory, { store, orgId, archiveDays: retention.archiveDays }, true),
+  const resources = publicResources(db, config, sync, directory, { store, orgId, archiveDays: retention.archiveDays }, true);
+  const server = createApiServer(assertion, request => request.target.startsWith('/runner/v1/assistant/')
+    ? assistantRequest(ledger,config,request) : resources(request),
     config.coreWebhookSecret ? webhook : undefined, async () =>
       (await schedule.metrics()) + (await loadUsageMetrics(db)), config.metricsToken);
   const internalServer = http.createServer((req, res) => {
@@ -121,7 +126,7 @@ export async function main(): Promise<void> {
   };
   let finalizing: Promise<void> | undefined;
   const finalize = () => {
-    finalizing ??= finalizePendingUsage(ledger)
+    finalizing ??= recoverCalls(ledger).then(() => finalizePendingUsage(ledger))
       .then((count) => { if (count) { log.info('provisional model charges finalized', { count }); flushAlerts(); } })
       .catch((error) => log.error('provisional charge finalization failed', errorFields(error)))
       .finally(() => { finalizing = undefined; });

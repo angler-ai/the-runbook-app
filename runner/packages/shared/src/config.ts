@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 // Environment loading for every runner process. `loadConfig(role)` checks
 // everything at once and throws one ConfigError naming every problem. Values
 // of secret variables (tokens, database URLs) never appear in a problem.
@@ -415,6 +416,18 @@ export function loadConfig(role: RunnerRole, env: Record<string, string | undefi
     if (v) config.outboundTokens[callee] = v;
     const u = url(URL_NAME[callee], true, internalSchemes);
     if (u) config.urls[callee] = u;
+  }
+
+  // The two peers already share a unique process token. Derive a distinct
+  // reverse-direction credential so it cannot authenticate ledger requests.
+  const peer = role === 'gateway' ? config.outboundTokens.api : role === 'api' ? config.inboundTokens.gateway : undefined;
+  if (peer) {
+    const token = createHmac('sha256',peer).update('runbook.api-to-gateway.assistant.v1').digest('base64url');
+    if (role === 'gateway') config.inboundTokens.api = token;
+    else if (config.decisionGatewayUrl) {
+      config.outboundTokens.gateway = token;
+      config.urls.gateway = config.decisionGatewayUrl;
+    }
   }
 
   // The gateway uses this separate peer for live function fences and late

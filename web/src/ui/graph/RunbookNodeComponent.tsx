@@ -10,24 +10,15 @@ import {
   ChevronRight,
   CircleCheck,
   Code,
-  CircleStop,
-  Clock,
-  Folder,
-  GitBranch,
   Radio,
-  Repeat,
-  RotateCw,
-  ShieldCheck,
-  Sliders,
-  Split,
   SquareCheck,
   TriangleAlert,
   User,
   UserCheck,
   Users,
-  Workflow,
 } from 'lucide-react';
-import type { OutlineNode, OutlineNodeKind } from '../types';
+import { KIND_ICONS } from './kindIcons';
+import type { OutlineNode } from '../types';
 import type { RunbookGraphNode, SlotGraphNode } from './layout';
 import { cn } from '../primitives/cn';
 import { TemplateText } from './TemplateText';
@@ -38,20 +29,6 @@ import { RunStateChip } from './RunStateChip';
 import { WaitBadge } from '../status/WaitBadge';
 
 type Icon = ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
-
-const KIND_ICONS: Record<OutlineNodeKind, Icon> = {
-  task: SquareCheck,
-  group: Folder,
-  parallel: Split,
-  foreach: Repeat,
-  loop: RotateCw,
-  switch: GitBranch,
-  wait: Clock,
-  approval: ShieldCheck,
-  set: Sliders,
-  end: CircleStop,
-  call: Workflow,
-};
 
 /** The icon for a step: checks and signal waits get their own. */
 export function KindIcon({ node, className }: { node: OutlineNode; className?: string }) {

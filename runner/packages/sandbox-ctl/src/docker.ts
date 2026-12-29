@@ -197,7 +197,7 @@ export class DockerSandboxBackend {
   }
 
   async start(id: string, network: SandboxNetwork, size: SandboxSize, listener: SandboxListenerResponse,
-    timeoutMs = 900_000, image = this.image, options: { custom?: boolean; setup?: boolean } = {}): Promise<DockerSandbox> {
+    timeoutMs = 900_000, image = this.image, options: { custom?: boolean; setup?: boolean; onStarted?: () => void } = {}): Promise<DockerSandbox> {
     try {
       const customImage = options.custom ?? (image !== this.image && DIGEST_IMAGE.test(image));
       const local = customImage ? await this.requireLocalImage(image) : image;
@@ -221,6 +221,7 @@ export class DockerSandboxBackend {
         throw error;
       });
       await container.start();
+      options.onStarted?.();
       const sandbox = { id, containerId: container.id, network, listener, customImage };
       if (customImage) return sandbox;
       const probe = await this.exec(sandbox, { argv: ['/bin/sh', '-c',

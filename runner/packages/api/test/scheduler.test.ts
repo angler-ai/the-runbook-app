@@ -384,6 +384,9 @@ it.skipIf(!hasTestDatabase)('intersects live environment edits with the running 
       INSERT INTO environment_versions(id,environment_id,version,config) VALUES ($1,'env',$2,$3)`,
       [`env-${version}`, version, JSON.stringify({ budgets: { cost_per_month_usd: cap } })]);
     const first = (await hold(0.7)).body as { reservation_id: string };
+    await expect(route.handle({ caller: 'sandbox-ctl', params: {},
+      body: { capability: 'fixture', kind: 'compute', amount_usd: 0.1, exclusive_compute: true },
+    })).rejects.toMatchObject({ status: 409, code: 'ledger.compute_hold_used' });
     await edit(2, 2);
     expect(await hold(0.31)).toMatchObject({ status: 402, body: { budget: { cap: 1, period: 'month' } } });
     await edit(3, 0.5);

@@ -2763,6 +2763,7 @@ test('gives budgets separate frames, periods and thresholded search', () => {
         base,
         { ...base, period: 'month' },
         { ...base, scope: 'group' },
+        { ...base, scope: 'assistant', name: 'Assistant spending' },
         ...Array.from({ length: 11 }, (_, i) => ({
           ...base,
           id: 'agent' + i,
@@ -2774,6 +2775,10 @@ test('gives budgets separate frames, periods and thresholded search', () => {
   for (const name of ['Organization and projects', 'This runner', 'Agents'])
     expect(screen.getByRole('region', { name })).toBeVisible();
   expect(screen.getAllByRole('searchbox')).toHaveLength(1);
+  expect(screen.getByRole('link', { name: 'Assistant spending' })).toHaveAttribute(
+    'href',
+    '/settings/organization?tab=assistant',
+  );
   const org = within(screen.getByRole('region', { name: 'Organization and projects' }));
   expect(org.getByText('Daily')).toBeVisible();
   expect(org.getByText('Monthly')).toBeVisible();
@@ -2996,3 +3001,37 @@ test.each(['sealed', 'gcp-secret-manager'])(
     expect(JSON.stringify(vault.bodies)).not.toContain(secret);
   },
 );
+
+test('opens the assistant profile preset with low effort and all projects without saving', async () => {
+  const model = 'anthropic/claude-opus-5-6-20261130';
+  openPage('/runner/' + fixture.group + '/models#assistant-profile', undefined, {
+    ...proxyReads,
+    '/credentials': {
+      items: [
+        {
+          id: 'model-key',
+          status: 'active',
+          type: 'model-provider',
+          sharing: { projects: 'all' },
+          delivery: ['model'],
+          groups: [fixture.group],
+        },
+      ],
+    },
+    '/providers': {
+      items: [
+        {
+          ...fixture.provider,
+          credential_id: 'model-key',
+          models: [...fixture.provider.models, { ...fixture.provider.models[0], id: model }],
+        },
+      ],
+    },
+  });
+  const form = within(await screen.findByRole('dialog', { name: 'Add model profile' }));
+  expect(await form.findByLabelText('Profile name')).toHaveValue('Assistant');
+  expect(form.getByLabelText('Provider')).toHaveValue(fixture.provider.id);
+  expect(form.getByLabelText('Model')).toHaveValue(model);
+  expect(form.getByLabelText('Reasoning effort')).toHaveValue('low');
+  expect(form.getByLabelText('Project access')).toHaveValue('all');
+});

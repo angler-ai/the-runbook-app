@@ -1,3 +1,5 @@
+import { ASSISTANT_CHECK, ASSISTANT_STREAM, ASSISTANT_MAX_BYTES } from '@runbook/runner-shared/contracts/assistant';
+import { assistantRelease, endAssistant } from './assistant.ts';
 // The vault's internal HTTP API (plan "Runner internal routes"): reached
 // only from runner-api (seal, ingest key, test) and runner-worker
 // (capability, release) on the internal network, each with its own token.
@@ -52,6 +54,22 @@ export function vaultRoutes(vault: Vault, soleRunner?: string): Route[] {
   const releases = vault.releases;
   const releaseRoutes: Route[] = releases
     ? [
+        ...[false,true].map((stream): Route => ({
+          method:'POST', path:stream ? '/internal/assistant/stream' : '/internal/assistant/check', callers:['api'],
+          maxBodyBytes:stream ? ASSISTANT_MAX_BYTES : undefined,
+          async handle(ctx) {
+            const claims = await asserted(ctx,stream ? ASSISTANT_STREAM : ASSISTANT_CHECK);
+            if (claims.principal !== 'human') throw new HttpError(403,'auth.denied','A user assertion is required.');
+            return { body:await assistantRelease(releases,claims,ctx.body,stream,ctx.request?.signal) };
+          },
+        })),
+        {
+          method:'DELETE', path:'/internal/assistant/{id}', callers:['api'],
+          async handle({params}) {
+            await endAssistant(releases,params.id!);
+            return {status:204};
+          },
+        },
         {
           method: 'POST',
           path: '/internal/capability',

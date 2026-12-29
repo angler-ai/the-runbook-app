@@ -1,15 +1,11 @@
-import dagre from '@dagrejs/dagre';
+import { ranks, NODE_WIDTH, NODE_HEIGHT, SLOT_WIDTH, SLOT_HEIGHT } from './ranks';
 import type { Node, Edge } from '@xyflow/react';
 import { MarkerType } from '@xyflow/react';
 import type { Outline, OutlineNode } from '../types';
 import { branchLabel, descendantCount, isContainer, nodeTitle, shorten } from './labels';
 import { branchBody, childBody, TOP_FINALLY, TOP_STEPS } from './bodies';
 
-export const NODE_WIDTH = 256;
-export const NODE_HEIGHT = 100;
-/** UI-4: the builder's "add a step here" pill at the end of each list. */
-export const SLOT_WIDTH = 168;
-export const SLOT_HEIGHT = 32;
+export { NODE_WIDTH, NODE_HEIGHT, SLOT_WIDTH, SLOT_HEIGHT } from './ranks';
 
 /**
  * How an edge reads: plain flow, a parallel branch, a decision case, the
@@ -444,26 +440,16 @@ export function layout(
 
   // 2. Dagre deterministic layout. Repeat edges point back up and would
   // only bend the ranks: they are drawn but not laid out.
-  const g = new dagre.graphlib.Graph();
-  g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({
-    rankdir: 'TB',
-    nodesep: 48,
-    // The builder's "+" sits on the edge just above each step: more room.
-    ranksep: builder ? 84 : 64,
-  });
-
-  for (const node of nodes) {
-    g.setNode(node.id, { width: NODE_WIDTH, height: NODE_HEIGHT });
-  }
-  for (const node of slots) {
-    g.setNode(node.id, { width: SLOT_WIDTH, height: SLOT_HEIGHT });
-  }
-  for (const edge of edges) {
-    if (edge.data?.variant !== 'repeat') g.setEdge(edge.source, edge.target);
-  }
-
-  dagre.layout(g);
+  const g = ranks(
+    nodes,
+    edges.map((e) => ({
+      source: e.source,
+      target: e.target,
+      repeat: e.data?.variant === 'repeat',
+    })),
+    slots,
+    builder,
+  );
 
   for (const node of nodes) {
     const dagreNode = g.node(node.id);

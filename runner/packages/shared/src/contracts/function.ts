@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { SandboxStartGrant } from './internal.ts';
 
 import { FUNCTION_LIMIT_CEILINGS, FUNCTION_LIMIT_DEFAULTS, FUNCTION_PROTOCOL,
   type FunctionClaimCapability, type FunctionLimits, type FunctionEnvironmentPin, type FunctionRuntime,
@@ -16,7 +17,7 @@ export const FUNCTION_RESOURCES = { vcpu: FUNCTION_LIMITS.vcpu, gib: FUNCTION_LI
 export const GKE_FUNCTION_RESOURCES = { ...FUNCTION_RESOURCES, vcpu: 0.5 };
 export const FUNCTION_SENTINEL = 'function';
 
-export interface FunctionSandboxRequest { capability: string; source: string; stdin: string }
+export type FunctionSandboxRequest = SandboxStartGrant & { source: string; stdin: string };
 export interface FunctionSandboxEnvironment {
   image: string;
   runtime: FunctionRuntime;

@@ -154,6 +154,13 @@ impl ImagePipeline for NativeImages {
 }
 
 impl Backends for PostgresBackends {
+    async fn assistant(
+        &self,
+        config: runbook_api::router::RouterConfig,
+        r: runbook_api::Request,
+    ) -> runbook_api::problem::Response {
+        crate::assistant::handle(self, config, r).await
+    }
     fn v06_formats_enabled(&self) -> bool {
         crate::v06_formats_enabled()
     }

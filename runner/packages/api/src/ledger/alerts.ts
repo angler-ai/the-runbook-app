@@ -11,6 +11,9 @@ export interface BudgetAlert {
 }
 
 export function crossedThresholds(bucket: BucketRow, actual: number): BudgetAlert[] {
+  // The core accepts only step budget levels. Assistant alerts use runner
+  // notices, and per-person usage stays private.
+  if (bucket.level === 'assistant' || bucket.level === 'assistant_user') return [];
   if (bucket.cap_usd === null) return [];
   const cap = micros(bucket.cap_usd);
   const spent = micros(bucket.spent_usd) + micros(bucket.overrun_usd ?? '0') + actual;

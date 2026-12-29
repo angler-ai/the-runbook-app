@@ -38,6 +38,13 @@ webhook charge appears under **Not tied to a run** in the runbook breakdown.
 Filtering by runbook, status or start kind excludes it. Compute can remain
 zero until you configure compute rates.
 
+**Assistant** shows the cost of [assistant conversations](/agents/assistant/).
+Each call counts once toward total spend and is separate from model charges
+for runs. Calls from a project page count toward that project. Other calls
+appear under **No project**. The API, CLI and `org_analytics` return
+`assistant_usd` alongside `model_usd`, `compute_usd` and `total_usd`.
+Use assistant usage to see spend by person.
+
 ## History and access
 
 After an upgrade, the server processes runs that still have live detail.

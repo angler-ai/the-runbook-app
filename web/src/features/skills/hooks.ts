@@ -11,8 +11,8 @@ export const projectSkillsKey = (projectId: string | undefined) =>
 export const skillDetailKey = (projectId: string | undefined, hash: string | undefined) =>
   ['projects', projectId ?? '', 'skills', hash ?? ''] as const;
 
-export function useProjectSkills(projectId: string | undefined) {
-  return useQuery({
+export function projectSkillsOptions(projectId: string | undefined) {
+  return {
     queryKey: projectSkillsKey(projectId),
     enabled: Boolean(projectId),
     queryFn: async () => {
@@ -28,7 +28,11 @@ export function useProjectSkills(projectId: string | undefined) {
       );
       return { items };
     },
-  });
+  };
+}
+
+export function useProjectSkills(projectId: string | undefined) {
+  return useQuery(projectSkillsOptions(projectId));
 }
 
 export function useSkillDetail(projectId: string | undefined, hash: string | undefined) {

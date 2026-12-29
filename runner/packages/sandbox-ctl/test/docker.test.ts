@@ -172,10 +172,12 @@ it.skipIf(!available)('entrypoint ends on its own after the step timeout and mar
 it('reports a clear startup failure for an image missing Bash or ripgrep', async () => {
   const createContainer = vi.fn(async () => ({ id: 'container', start: vi.fn() }));
   const backend = new DockerSandboxBackend({ createContainer } as unknown as Docker, 'bad-image');
+  const onStarted = vi.fn();
   const exec = vi.spyOn(backend, 'exec').mockResolvedValue({ exit_code: 1, stdout: '', stderr: '' });
   await expect(backend.start('fixture', { id: 'network' }, 'small', {
     proxy_url: 'http://192.0.2.1:8888/', ca_pem: 'fixture', listener_secret: 'fixture',
-  })).rejects.toMatchObject({ code: 'sandbox.missing_tools', message: expect.stringMatching(/Bash and ripgrep/) });
+  }, undefined, undefined, { onStarted })).rejects.toMatchObject({ code: 'sandbox.missing_tools', message: expect.stringMatching(/Bash and ripgrep/) });
+  expect(onStarted).toHaveBeenCalledBefore(exec);
   expect(exec).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
     argv: ['/bin/sh', '-c', expect.stringMatching(/command -v bash.*command -v rg/)],
   }));

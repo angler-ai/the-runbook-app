@@ -1,6 +1,6 @@
 {
   "name": "@runbook/web",
-  "version": "0.7.3",
+  "version": "0.8.0",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
@@ -11,7 +11,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "check": "node scripts/build-wasm.mjs --if-available && npm run api:check && npm run lint && npm run typecheck && npm run test && npm run test:node && npm run build",
+    "check": "node scripts/build-wasm.mjs --if-available && npm run api:check && npm run graph:check && npm run lint && npm run typecheck && npm run test && npm run test:node && npm run build",
     "lint": "eslint --max-warnings=0 .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -19,13 +19,17 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:node": "node --test \"src/**/*.node.test.ts\"",
+    "graph:gen": "node scripts/mcp-graph.mjs",
+    "graph:check": "node scripts/mcp-graph.mjs --check",
+    "graph:test": "node e2e/mcp-graph.ts",
     "api:gen": "node scripts/api-schema.mjs",
     "api:check": "node scripts/api-schema.mjs --check",
     "wasm:build": "node scripts/build-wasm.mjs",
     "e2e": "node e2e/harness/run.ts",
     "e2e:container": "node e2e/harness/run.ts --container",
     "e2e:oauth": "node e2e/oauth/run.ts",
-    "e2e:walkthrough": "E2E_WALKTHROUGH=1 node e2e/harness/run.ts --container"
+    "e2e:walkthrough": "E2E_WALKTHROUGH=1 node e2e/harness/run.ts --container",
+    "e2e:assistant": "playwright test --config e2e/assistant/playwright.config.ts"
   },
   "dependencies": {
     "@dagrejs/dagre": "3.1.3",

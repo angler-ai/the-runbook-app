@@ -65,8 +65,8 @@ export function RunnerNotices() {
   }
   if (!admin || !items.length) return null;
   return (
-    <FramedCard title="Runner notices">
-      <ul>
+    <FramedCard title="Runner notices" className="mb-5" bodyClassName="p-4">
+      <ul className="grid gap-2 text-sm wrap-anywhere">
         {items.map((item) => (
           <li key={item.event_id}>
             <a className="text-accent underline" href={destination(item)}>

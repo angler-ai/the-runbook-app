@@ -104,3 +104,31 @@ run "new_formats_reach_the_server" {
     error_message = "Each switch must be passed to the server as 1."
   }
 }
+
+run "assistant_control_paths" {
+  command = plan
+  plan_options {
+    target = [kubernetes_network_policy_v1.runner, kubernetes_manifest.runner]
+  }
+  assert {
+    condition = (
+      contains(local.runner_network_callers.gateway, "api") &&
+      contains(local.runner_network_callers.gateway, "vault") &&
+      contains(local.runner_network_callers.vault, "api") &&
+      contains(local.runner_network_callers.api, "gateway") &&
+      local.runner_services.api.peer == 8094 &&
+      local.runner_services.gateway.peer == 8092 &&
+      local.runner_services.vault.peer == 8091
+    )
+    error_message = "The assistant requires both sides of the API, vault and gateway control connections."
+  }
+  assert {
+    condition = (
+      local.runner_env.api.RUNNER_DECISION_GATEWAY_URL == local.runner_peer_urls.gateway &&
+      local.runner_env.api.VAULT_URL == local.runner_peer_urls.vault &&
+      local.runner_env.vault.GATEWAY_URL == local.runner_peer_urls.gateway &&
+      local.runner_env.gateway.API_URL == local.runner_peer_urls.api
+    )
+    error_message = "Assistant peer URLs must use the private control services."
+  }
+}

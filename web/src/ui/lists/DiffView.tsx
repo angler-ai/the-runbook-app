@@ -11,10 +11,11 @@ export interface DiffViewProps {
   /** Alternatively, raw before & after text to diff via internal LCS */
   before?: string;
   after?: string;
+  label?: string;
   className?: string;
 }
 
-export function DiffView({ diff, before, after, className }: DiffViewProps) {
+export function DiffView({ diff, before, after, label, className }: DiffViewProps) {
   // If unified_diff is provided in diff, use it. Otherwise, compute via LCS if before/after are given.
   const unifiedDiff =
     diff?.unified_diff !== undefined
@@ -106,13 +107,13 @@ export function DiffView({ diff, before, after, className }: DiffViewProps) {
           className="border border-border rounded-lg overflow-hidden bg-surface font-mono text-xs w-full max-w-full min-w-0"
         >
           <div className="px-3 py-2 border-b border-border bg-surface-raised flex items-center justify-between text-2xs text-fg-muted font-sans font-medium">
-            <span>Unified Diff</span>
-            <span>{diffLines.length} lines</span>
+            <span className="min-w-0 wrap-anywhere">{label ?? 'Unified Diff'}</span>
+            <span className="ml-2 shrink-0">{diffLines.length} lines</span>
           </div>
 
           <pre
             role="region"
-            aria-label="Unified diff"
+            aria-label={label ?? 'Unified diff'}
             // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- allow keyboard scrolling
             tabIndex={0}
             data-slot="diff-pre"

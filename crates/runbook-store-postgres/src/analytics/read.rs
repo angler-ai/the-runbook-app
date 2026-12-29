@@ -102,7 +102,7 @@ fn statement(q: &AnalyticsQuery) -> String {
     let mut sql = format!("{BOUNDS},
     charges AS NOT MATERIALIZED (
       SELECT c.execution_id,c.project_id,{ckey} k,{} d,{} period,
-             c.model_micro_usd model,c.compute_micro_usd compute{tokens}
+             c.model_micro_usd model,CASE WHEN c.source='assistant' THEN c.model_micro_usd ELSE 0 END assistant,c.compute_micro_usd compute{tokens}
       FROM runbook.analytics_cost c {join} CROSS JOIN bounds
       WHERE c.org_id=$1 AND c.at_ms>={lower} AND c.at_ms<hi
         AND ($5::text[]='{{}}' OR c.project_id=ANY($5))
@@ -219,7 +219,7 @@ fn statement(q: &AnalyticsQuery) -> String {
     let cost_source = if series || cost_breakdown {
         "charges"
     } else {
-        "(SELECT d,k,execution_id,min(project_id) project_id,sum(model) model,sum(compute) compute,
+        "(SELECT d,k,execution_id,min(project_id) project_id,sum(model) model,sum(assistant) assistant,sum(compute) compute,
                  sum(input_tokens) input_tokens,sum(output_tokens) output_tokens,sum(cached_tokens) cached_tokens
           FROM charges GROUP BY k,d,execution_id) per_execution"
     };
@@ -243,7 +243,7 @@ fn statement(q: &AnalyticsQuery) -> String {
          count(*) FILTER (WHERE status='cancelled') cancelled {percentiles} {paying}
       FROM members GROUP BY 1,2
     ), grouped_costs AS (
-      SELECT {grouped_day} d,{costkey} k,min(project_id) project_id,sum(model) model,sum(compute) compute {extra}
+      SELECT {grouped_day} d,{costkey} k,min(project_id) project_id,sum(model) model,sum(assistant) assistant,sum(compute) compute {extra}
       FROM {cost_source} GROUP BY 2,1
     )"
     ));
@@ -371,11 +371,11 @@ fn statement(q: &AnalyticsQuery) -> String {
     sql.push_str(&format!(",
     combined AS (
       SELECT d,k,{project} project_id,coalesce(runs,0) runs,coalesce(succeeded,0) succeeded,
-         coalesce(failed,0) failed,coalesce(cancelled,0) cancelled,coalesce(model,0) model,coalesce(compute,0) compute {stats} {steps}
+         coalesce(failed,0) failed,coalesce(cancelled,0) cancelled,coalesce(model,0) model,coalesce(assistant,0) assistant,coalesce(compute,0) compute {stats} {steps}
       FROM grouped_runs r FULL JOIN grouped_costs c USING(d,k) {fill} {step_join}
     ), totals AS (
       SELECT d AS date,k AS key,project_id,runs,succeeded,failed,cancelled,
-         model/1000000.0 model_usd,compute/1000000.0 compute_usd,(model+compute)/1000000.0 total_usd
+         (model-assistant)/1000000.0 model_usd,assistant/1000000.0 assistant_usd,compute/1000000.0 compute_usd,(model+compute)/1000000.0 total_usd
          {fields}{nullable}
       FROM combined
     ), page AS (SELECT * FROM totals ORDER BY {ordering} LIMIT $12)
@@ -386,6 +386,9 @@ fn statement(q: &AnalyticsQuery) -> String {
 }
 
 fn label(row: &tokio_postgres::Row, key: &str, dim: &str) -> String {
+    if key.is_empty() && dim == "project" {
+        return "No project".into();
+    }
     if key == "test_runs" {
         return "Test runs".into();
     }

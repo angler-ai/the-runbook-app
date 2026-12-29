@@ -17,6 +17,7 @@ struct Fake {
     calls: Vec<HttpCall>,
     remembered: Vec<(String, String)>,
     tokens: u32,
+    origin: Option<String>,
 }
 
 impl Fake {
@@ -29,6 +30,9 @@ impl Fake {
 }
 
 impl Backend for Fake {
+    fn web_origin(&self) -> Option<String> {
+        self.origin.clone()
+    }
     fn caller(&mut self) -> runbook_mcp::backend::Caller {
         runbook_mcp::backend::Caller::Human
     }
@@ -1260,4 +1264,272 @@ fn execution_reads_preserve_display_steps_as_untrusted_data() {
         assert!(text(&result).contains("not_run"), "{result}");
         assert!(!control(&result).to_string().contains("Unopened title"));
     }
+}
+
+const GRAPH_SOURCE: &str = r#"apiVersion: therunbook.app/v1
+kind: Runbook
+metadata: {id: deploy, title: Deploy}
+spec:
+  defaults: {actor: human}
+  steps:
+    - id: checks
+      parallel:
+        - {id: build, title: Build}
+        - {id: test, title: Test}
+    - {id: ship, title: Ship}
+  finally:
+    - {id: clean, title: Cleanup}
+"#;
+
+#[test]
+fn graph_resource_and_six_tools() {
+    let mut b = Fake::default();
+    let uri = "ui://runbook/graph.html";
+    let defs = tool_definitions();
+    let linked: BTreeSet<_> = defs
+        .iter()
+        .filter(|t| t["_meta"]["ui"]["resourceUri"] == uri)
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        linked,
+        BTreeSet::from([
+            "get_runbook_source",
+            "validate_runbook",
+            "save_runbook_draft",
+            "publish_runbook",
+            "get_runbook_version",
+            "diff_runbook_versions"
+        ])
+    );
+    let r = handle_message(
+        &mut b,
+        &json!({"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":uri}}),
+    )
+    .unwrap();
+    let page = &r["result"]["contents"][0];
+    assert_eq!(page["mimeType"], "text/html;profile=mcp-app");
+    assert_eq!(page["_meta"]["ui"], json!({"prefersBorder":true}));
+    let html = page["text"].as_str().unwrap();
+    assert!(html.len() <= 700_000 && html.contains("ui/initialize"));
+}
+
+// Clients may prefer structuredContent over text. The graph belongs in
+// _meta only. Verify the actual control record and the trailing instruction,
+// then let each case check the expected source, diagnostics or patch.
+fn model_text(result: &Value) -> String {
+    assert!(result.get("structuredContent").is_none());
+    let parts = result["content"].as_array().unwrap();
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0]["type"], "text");
+    let output = text(result);
+    let first = control(result);
+    let next = first.get("next_action").unwrap().as_str().unwrap_or("null");
+    let suffix = first["hint"]
+        .as_str()
+        .map(|hint| format!(" ({hint})"))
+        .unwrap_or_default();
+    assert_eq!(
+        output.lines().last().unwrap(),
+        format!("next_action: {next}{suffix}")
+    );
+    if let Some(nonce) = first["data_block"].as_str() {
+        assert!(output.contains(&format!("-----BEGIN RUNBOOK DATA {nonce}-----")));
+        assert!(output.contains(&format!("-----END RUNBOOK DATA {nonce}-----")));
+    }
+    output
+}
+
+fn model_source(result: &Value) -> String {
+    let output = model_text(result);
+    let block: Value = serde_json::from_str(output.lines().nth(3).unwrap()).unwrap();
+    block["source"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn graph_budget_includes_source_and_never_truncates_it() {
+    // Both the graph and source fit separately, but not in one result.
+    let source = GRAPH_SOURCE.replace("title: Ship", &format!("title: {}", "x".repeat(140 * 1024)));
+    let mut b = Fake::new(vec![ok_etag(json!({"revision":1,"source":source}), "tag")]);
+    let r = call_tool(&mut b, "get_runbook_source", &json!({"runbook":RB}));
+    assert_eq!(model_source(&r), source);
+    assert_eq!(
+        r["_meta"]["therunbook.app/graph"],
+        json!({"omitted":"too_large"})
+    );
+    assert!(r.to_string().len() <= 256 * 1024);
+
+    // A source that already fills the budget leaves no room even for a note.
+    let mut original = r;
+    original.as_object_mut().unwrap().remove("_meta");
+    let remaining = 256 * 1024 - original.to_string().len();
+    let full = format!("{source}#{}", "x".repeat(remaining - 1));
+    let mut b = Fake::new(vec![ok_etag(json!({"revision":1,"source":full}), "tag")]);
+    let r = call_tool(&mut b, "get_runbook_source", &json!({"runbook":RB}));
+    assert_eq!(model_source(&r), full);
+    assert!(r.get("_meta").is_none());
+    assert_eq!(r.to_string().len(), 256 * 1024);
+}
+
+#[test]
+fn graph_uses_nested_control_flow_and_preserves_text() {
+    let mut b = Fake::new(vec![
+        ok_etag(json!({"source":GRAPH_SOURCE,"revision":2}), "etag"),
+        ok(json!({"source":GRAPH_SOURCE,"runbook_version":3})),
+    ]);
+    for (name, args) in [
+        ("get_runbook_source", json!({"runbook":RB})),
+        ("get_runbook_version", json!({"runbook":RB,"version":"3"})),
+    ] {
+        let r = call_tool(&mut b, name, &args);
+        let g = &r["_meta"]["therunbook.app/graph"];
+        assert_eq!(model_source(&r), GRAPH_SOURCE);
+        assert_eq!(g["valid"], true, "{r}");
+        assert_eq!(g["nodes"][1]["executor"], "human");
+        assert_eq!(g["nodes"][2]["needs"], json!(["checks"]));
+        assert_eq!(g["nodes"][3]["needs"], json!(["build", "test"]));
+        assert_eq!(
+            g["edges"][4],
+            json!({"from":"ship","to":"clean","label":"finally"})
+        );
+        if name == "get_runbook_version" {
+            assert_eq!(g["version"], 3);
+        }
+    }
+}
+
+#[test]
+fn graph_attaches_nested_diagnostics_and_handles_unparseable_input() {
+    let source = GRAPH_SOURCE.replace("title: Test", "title: Test, actor: invalid");
+    let bad = json!([{"path":"/spec/steps/0/parallel/1/actor","message":"Unknown actor"}]);
+    let mut b = Fake::new(vec![
+        ok(json!({"diagnostics":bad})),
+        ok(json!({"runbook_id":RB,"revision":1,"diagnostics":bad})),
+        ok(json!({"diagnostics":bad})),
+    ]);
+    for (name, args) in [
+        ("validate_runbook", json!({"source":source})),
+        (
+            "save_runbook_draft",
+            json!({"source":source,"project":"demo","expected_revision":0}),
+        ),
+    ] {
+        let r = call_tool(&mut b, name, &args);
+        let g = &r["_meta"]["therunbook.app/graph"];
+        assert_eq!(g["valid"], false, "{r}");
+        assert_eq!(
+            g["problems"][0],
+            json!({"step_id":"test","message":"Unknown actor"})
+        );
+        assert_eq!(g["nodes"].as_array().unwrap().len(), 5);
+        assert_eq!(g["nodes"][1]["executor"], "human");
+        assert!(model_text(&r).contains("Unknown actor"));
+    }
+    let r = call_tool(&mut b, "validate_runbook", &json!({"source":"["}));
+    assert!(r.get("_meta").is_none());
+    assert!(r.get("structuredContent").is_none());
+    assert!(model_text(&r).contains("Unknown actor"));
+}
+
+#[test]
+fn graph_diff_includes_removed_and_changed_steps_without_losing_the_patch() {
+    let delta = json!({"added_steps":["lint"],"removed_steps":["test"],"changed_steps":["ship"],"unified_diff":"exact patch"});
+    let mut b = Fake::new(vec![
+        ok(delta.clone()),
+        ok(json!({"source":GRAPH_SOURCE})),
+        ok(
+            json!({"source":GRAPH_SOURCE.replace("test","lint").replace("Ship","Deploy"),"runbook_version":2}),
+        ),
+        ok(delta),
+        problem(403, "auth.forbidden"),
+    ]);
+    let args = json!({"runbook":RB,"a":"1","b":"2"});
+    let r = call_tool(&mut b, "diff_runbook_versions", &args);
+    let nodes = &r["_meta"]["therunbook.app/graph"]["nodes"];
+    assert_eq!(nodes[2]["change"], "added", "{r}");
+    assert_eq!(nodes[3]["change"], "changed");
+    assert_eq!(nodes[5]["change"], "removed");
+    assert_eq!(nodes[5]["id"], "test");
+    assert!(model_text(&r).contains("exact patch"));
+    let denied = call_tool(&mut b, "diff_runbook_versions", &args);
+    assert!(text(&denied).contains("exact patch"));
+    assert!(denied.get("structuredContent").is_none());
+    assert!(denied.get("_meta").is_none());
+}
+
+#[test]
+fn graph_publish_draws_the_reviewed_revision() {
+    let mut b = Fake::new(vec![
+        ok_etag(json!({"revision":4,"source":GRAPH_SOURCE}), "etag"),
+        problem(422, "function.review_not_required"),
+        ok(json!({"runbook_version":2})),
+    ]);
+    let r = call_tool(
+        &mut b,
+        "publish_runbook",
+        &json!({"runbook":RB,"revision":4}),
+    );
+    assert_eq!(r["_meta"]["therunbook.app/graph"]["version"], 2, "{r}");
+    let output = model_text(&r);
+    assert!(output.contains("published") && !output.contains("title: Cleanup"));
+}
+
+#[test]
+fn graph_pins_links_to_the_configured_https_origin() {
+    for (origin, allowed) in [
+        ("https://app.example:8443", true),
+        ("http://localhost:8080", false),
+        ("https://app.example@other.example", false),
+        ("https://app.example/\"><script>", false),
+    ] {
+        let mut b = Fake::new(vec![ok_etag(
+            json!({"revision":1,"source":GRAPH_SOURCE}),
+            "tag",
+        )]);
+        b.origin = Some(origin.into());
+        let page = handle_message(
+            &mut b,
+            &json!({"jsonrpc":"2.0","id":1,"method":"resources/read",
+            "params":{"uri":"ui://runbook/graph.html"}}),
+        )
+        .unwrap();
+        let text = page["result"]["contents"][0]["text"].as_str().unwrap();
+        assert_eq!(text.contains(origin), allowed);
+        let reply = call_tool(
+            &mut b,
+            "get_runbook_source",
+            &json!({"runbook":RB,"project":"ops"}),
+        );
+        let graph = &reply["_meta"]["therunbook.app/graph"];
+        assert_eq!(
+            graph.get("href").cloned(),
+            allowed.then(|| json!(format!("{origin}/p/ops/runbooks/{RB}")))
+        );
+    }
+}
+
+#[test]
+fn graph_keeps_repeat_out_of_needs_and_shows_conditions() {
+    let source = r#"metadata: {id: loop-test}
+spec:
+  steps:
+    - id: retry
+      loop:
+        max_iterations: 3
+        until: "${{ iteration == 3 }}"
+        steps:
+          - {id: wait, wait: {for: 1s}}
+    - {id: done, title: Done, if: "${{ true }}"}
+"#;
+    let mut b = Fake::new(vec![ok_etag(json!({"revision":1,"source":source}), "tag")]);
+    let reply = call_tool(&mut b, "get_runbook_source", &json!({"runbook":RB}));
+    let graph = &reply["_meta"]["therunbook.app/graph"];
+    assert_eq!(graph["valid"], true, "{reply}");
+    assert_eq!(graph["nodes"][0]["needs"], json!([]));
+    assert_eq!(graph["nodes"][2]["condition"], "${{ true }}");
+    assert_eq!(graph["nodes"][2]["needs"], json!(["wait"]));
+    assert_eq!(
+        graph["edges"][1],
+        json!({"from":"wait","to":"retry","label":"repeat"})
+    );
 }

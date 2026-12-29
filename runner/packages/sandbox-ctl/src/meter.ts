@@ -2,7 +2,7 @@ import type { FunctionCatalogEntry, FunctionSandboxEnvironment } from '@runbook/
 import { fetchWithTrace } from '@runbook/runner-shared/telemetry';
 import type { SandboxEnvironment } from '@runbook/runner-shared/contracts/environments';
 import type { Config } from '@runbook/runner-shared/config';
-import type { SandboxSize } from '@runbook/runner-shared/contracts/internal';
+import type { ReserveWireRequest, SandboxSize } from '@runbook/runner-shared/contracts/internal';
 import { HttpError } from '@runbook/runner-shared/http';
 import { SIZES } from './template.ts';
 
@@ -10,6 +10,7 @@ import { SIZES } from './template.ts';
 export const CLEANUP_ALLOWANCE_MS = 10_000;
 
 export interface ComputeRates {
+  exclusive_compute?: boolean;
   vcpu_per_second_usd: number;
   gib_per_second_usd: number;
 }
@@ -63,12 +64,17 @@ export function computeClient(config: Config) {
       return rates;
     },
     async reserve(capability: string, size: SandboxSize, rates: ComputeRates & { timeout_s: number },
-      resources?: { vcpu: number; gib: number }, fn = false) {
+      resources?: { vcpu: number; gib: number }, purpose: 'worker' | 'function' | 'anthropic' = 'worker', retry = false) {
+      if (retry && rates.exclusive_compute !== true) {
+        throw new HttpError(409, 'sandbox.retry_unsupported', 'exclusive compute unavailable');
+      }
+      const fn = purpose === 'function';
       const timeoutMs = Math.floor(rates.timeout_s * 1000);
       const max = meterSandbox(size, rates, timeoutMs + CLEANUP_ALLOWANCE_MS, resources);
       const reservation = await post('ledger/reserve', {
-        capability, amount_usd: max.amount, kind: 'compute', ...(fn && { function_hold: max.usage }),
-      });
+        capability, amount_usd: max.amount, kind: retry ? 'compute_retry' : 'compute',
+        ...(purpose !== 'anthropic' && { exclusive_compute: true }), ...(fn && { function_hold: max.usage }),
+      } satisfies ReserveWireRequest);
       const body = await reservation.json() as { reservation_id?: string; level?: string; budget?: Record<string, unknown> };
       if (reservation.status === 402 && typeof body.level === 'string' && /^[a-z_]{1,30}$/.test(body.level)) {
         return { level: body.level, ...(body.budget && { budget: body.budget }) } as const;

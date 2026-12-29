@@ -226,6 +226,14 @@ describe('ApprovalPanel', () => {
     ],
   };
 
+  it.each([
+    [1, '1 approval needed'],
+    [2, '2 approvals needed'],
+  ] as const)('states the required vote count for quorum %i', (quorum, label) => {
+    render(<ApprovalPanel approval={{ ...approvalData, quorum }} />);
+    expect(screen.getByText(label)).toBeVisible();
+  });
+
   it('renders prompt, eligibility line, decisions, and is axe-clean', async () => {
     const { container } = render(<ApprovalPanel approval={approvalData} />);
 

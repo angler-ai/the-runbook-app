@@ -1,6 +1,7 @@
 import type { LanguageModelV4, LanguageModelV4CallOptions, LanguageModelV4FunctionTool, LanguageModelV4Message, LanguageModelV4ToolResultPart } from '@ai-sdk/provider';
 import { createHash, randomBytes } from 'node:crypto';
 import { Ajv, type ValidateFunction } from 'ajv';
+import { cachedPrompt } from '@runbook/runner-shared/native-model';
 import type { claudeSettings } from '@runbook/runner-shared/claude-settings';
 import { geminiCapabilities, geminiThinking } from '@runbook/runner-shared/gemini-settings';
 import { clipUtf8, evidenceReference } from '@runbook/runner-shared/agent/evidence';
@@ -64,7 +65,6 @@ function withChecklist(tools: LanguageModelV4FunctionTool[], checklist: readonly
   });
 }
 
-const cache = { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } };
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 type ToolCall = Extract<Extract<LanguageModelV4Message, { role: 'assistant' }>['content'][number], { type: 'tool-call' }>;
@@ -91,17 +91,6 @@ const issue = (error: string, details?: unknown) => ({ error, ...(details !== un
 function hash(value: unknown) {
   return createHash('sha256').update(JSON.stringify(value, (_key, item: unknown) => isRecord(item)
     ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item)).digest('hex');
-}
-
-function cachedPrompt(history: LanguageModelV4Message[]) {
-  const latest = history.findLastIndex((message) => message.role === 'tool');
-  const prior = history.findLastIndex((message, i) => i < latest && message.role === 'tool');
-  return history.map((message, index) => {
-    if ((index !== latest && index !== prior) || message.role !== 'tool') return message;
-    // Keep the previous breakpoint explicitly, even when a wide turn adds more than 20 blocks.
-    return { ...message, content: message.content.map((part, i) => i === message.content.length - 1
-      ? { ...part, providerOptions: cache } : part) };
-  });
 }
 
 function progressLog(write: NativeLoop['progress'], sanitize: NativeLoop['sanitizeTool']) {
@@ -207,8 +196,7 @@ export async function runNativeAgent(options: NativeLoop): Promise<NativeResult>
       ...(options.systemBlocks ?? [options.system]),
     ].filter(Boolean);
     const messages: LanguageModelV4Message[] = [
-      ...system.map((content, index): LanguageModelV4Message => ({ role: 'system', content,
-        ...(anthropic && index === system.length - 1 && { providerOptions: cache }) })),
+      ...system.map((content): LanguageModelV4Message => ({ role: 'system', content })),
       { role: 'user', content: [{ type: 'text', text: [
         options.today ?? new Date().toISOString().slice(0, 10), options.input,
         ...(!decision ? [

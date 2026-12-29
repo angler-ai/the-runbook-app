@@ -1,5 +1,8 @@
+import { modelLimits } from '@runbook/runner-shared/model-pricing';
+import { assistantFailure, rejectionFields } from './assistant-error.ts';
+import type { AssistantDone } from '@runbook/runner-shared/contracts/assistant';
 import { identifier, inSpan } from '@runbook/runner-shared/telemetry';
-import { definitiveProviderRejection } from './stream-fetch.ts';
+import { definitiveProviderRejection, type CacheCreation, type UsageObserver } from './stream-fetch.ts';
 import type { LanguageModelV4CallOptions, LanguageModelV4StreamPart, LanguageModelV4Usage } from '@ai-sdk/provider';
 import { setTimeout as delay } from 'node:timers/promises';
 import { releasedForms } from '@runbook/runner-shared/redact';
@@ -109,10 +112,36 @@ function inputCost(price: ModelPricing, fresh: number, read: number, write: numb
     write * (price.cacheWriteUsdPerMillion ?? price.inputUsdPerMillion)) / 1_000_000;
 }
 
-export function usageCost(price: ModelPricing, usage: LanguageModelV4Usage) {
+// The provider form has a single cache write rate. The Sonnet preset
+// stores the five-minute rate. Other configured rates refer to one hour.
+const shortRate = (price: ModelPricing) => price.inputUsdPerMillion * 1.25;
+
+function assistantPrice<T extends ModelPricing>(price: T, reserve = false) {
+  const write = price.cacheWriteUsdPerMillion;
+  const hour = write === undefined || write === shortRate(price) ? price.inputUsdPerMillion * 2 : write;
+  return { ...price, cacheWriteUsdPerMillion: reserve ? Math.max(hour, shortRate(price)) : hour };
+}
+
+// message_start and message_delta are cumulative. Only trust a split
+// that accounts for every cache write in the final usage report.
+function assistantWrites(call: Call, price: ModelPricing, writes: number, split?: CacheCreation) {
+  if (!writes) return { shortWrites: 0 };
+  if (split) {
+    const { ephemeral_5m_input_tokens: short, ephemeral_1h_input_tokens: long } = split;
+    if (Number.isSafeInteger(short) && Number.isSafeInteger(long) && short >= 0 && long >= 0 && short + long === writes)
+      return { shortWrites: short };
+  }
+  if (call.prompt[0]?.role !== 'system') return { shortWrites: writes };
+  if (!call.prompt.some(m => m.role === 'user' || m.role === 'tool')) return { shortWrites: 0 };
+  // Mixed request with no reliable breakdown. Hold at the dearer rate.
+  return { shortWrites: shortRate(price) > (price.cacheWriteUsdPerMillion ?? 0) ? writes : 0, missingSplit: true };
+}
+
+export function usageCost(price: ModelPricing, usage: LanguageModelV4Usage, shortWrites = 0) {
   const { total = 0, cacheRead = 0, cacheWrite = 0 } = usage.inputTokens;
   const fresh = usage.inputTokens.noCache ?? Math.max(0, total - cacheRead - cacheWrite);
-  return priceMultiplier(price, total || fresh + cacheRead + cacheWrite) * (inputCost(price, fresh, cacheRead, cacheWrite) +
+  return priceMultiplier(price, total || fresh + cacheRead + cacheWrite) * (inputCost(price, fresh, cacheRead, cacheWrite - shortWrites) +
+    shortWrites * shortRate(price) / 1_000_000 +
     (usage.outputTokens.total ?? 0) * price.outputUsdPerMillion / 1_000_000);
 }
 
@@ -127,10 +156,10 @@ export function usageCost(price: ModelPricing, usage: LanguageModelV4Usage) {
  */
 export function callSettlement(call: {
   dispatched: boolean; finished: boolean; usage?: LanguageModelV4Usage; receivedOutputTokens: number;
-  price?: ModelPricing; reservedUsd: number; worstInputUsd: number; outputCapTokens: number;
+  shortWrites?: number; price?: ModelPricing; reservedUsd: number; worstInputUsd: number; outputCapTokens: number;
 }): { actualUsd: number; pending: boolean; usage?: LanguageModelV4Usage } {
   const { usage, price, reservedUsd } = call;
-  const measure = (value: LanguageModelV4Usage) => price ? usageCost(price, value) : 0;
+  const measure = (value: LanguageModelV4Usage) => price ? usageCost(price, value, call.shortWrites) : 0;
   if (!call.dispatched) return { actualUsd: usage ? measure(usage) : 0, pending: false, usage };
   if (!price) return { actualUsd: reservedUsd, pending: true, usage };
   const inputKnown = usage !== undefined && (usage.inputTokens.total !== undefined || usage.inputTokens.noCache !== undefined);
@@ -308,8 +337,11 @@ export function promptCacheTracker(ttlMs = PROMPT_CACHE_TTL_MS, now: () => numbe
   };
 }
 
-export async function streamModel(input: StreamInput, profile: ModelProfile, deps: {
+type AssistantInput = Pick<StreamInput, 'request'> & { attemptLimit: 1; endgame?: never };
+
+export async function streamModel(input: StreamInput | AssistantInput, profile: ModelProfile, deps: {
   signal: AbortSignal;
+  assistant?: { callId: string; effort?: AssistantDone['effort']; release(): void };
   availableMs: number;
   /**
    * Whether an earlier call of this claim can have left this prompt's prefix
@@ -317,16 +349,18 @@ export async function streamModel(input: StreamInput, profile: ModelProfile, dep
    * worst-case input: every token written to the cache.
    */
   cacheWarm?: boolean;
-  reserve(request: ReserveRequest): Promise<ReserveResponse | ReserveRefused>;
-  settle(request: SettleRequest): Promise<void>;
-  invoke(call: LanguageModelV4CallOptions, activity: () => void, observe: (model: string | undefined, usage: LanguageModelV4Usage) => void, dispatched: () => void, respond: (status: number) => void):
+  reserve(request: Omit<ReserveRequest, 'capability'>): Promise<ReserveResponse | ReserveRefused>;
+  settle(request: SettleRequest & { served_model?: string }): Promise<void | AssistantDone>;
+  invoke(call: LanguageModelV4CallOptions, activity: () => void, observe: UsageObserver, dispatched: () => void, respond: (status: number) => void):
     PromiseLike<{ stream: ReadableStream<LanguageModelV4StreamPart> }>;
   finished(): void | Promise<void>;
   secrets: string[];
   onSecret?: () => void;
 }) {
+  const assistant = deps.assistant;
   const call = input.request;
   validateCall(profile, call);
+  const claudeAssistant = assistant && (profile.provider === 'anthropic' || profile.provider === 'vertex');
   const attempts = input.attemptLimit ?? 3;
   if (!Number.isSafeInteger(attempts) || attempts < 1 || attempts > 3 ||
       (input.endgame !== undefined && typeof input.endgame !== 'boolean')) denied();
@@ -335,7 +369,9 @@ export async function streamModel(input: StreamInput, profile: ModelProfile, dep
   const prices = Array.isArray(fallbacks) ? (profile.servedPrices ?? []).filter((price) =>
     fallbacks.some((entry) => entry && typeof entry === 'object' && 'model' in entry && entry.model === price.model)) : [];
   const candidates = [profile, ...prices.map((price) => ({ ...profile, ...price, longContext: price.longContext }))];
-  const estimates = candidates.map((price) => estimateInput(price, call));
+  // Reserve at the more expensive tier even with custom write pricing.
+  const bounds = claudeAssistant ? candidates.map(price => assistantPrice(price, true)) : candidates;
+  const estimates = bounds.map((price) => estimateInput(price, call));
   const worstInput = Math.max(...estimates.map(({ worstUsd }) => worstUsd));
   const inputUsd = deps.cacheWarm === false ? worstInput : Math.max(...estimates.map(({ expectedUsd }) => expectedUsd));
   const rate = Math.max(...estimates.map(({ outputRate }) => outputRate));
@@ -347,8 +383,8 @@ export async function streamModel(input: StreamInput, profile: ModelProfile, dep
   // the hold to the room left, and the call only needs its expected input
   // (warm-cache prices unless the cache is cold) plus a little output; output
   // is then limited to what the hold affords after that input.
-  const reservation = await deps.reserve({ capability: input.capability, kind: 'model',
-    concurrent_upper_usd: Math.max(worstInput + maxOutput * rate, ...candidates.map(price => concurrentUpper(price, call, maxOutput))),
+  const reservation = await deps.reserve({ kind: 'model',
+    concurrent_upper_usd: Math.max(worstInput + maxOutput * rate, ...bounds.map(price => concurrentUpper(price, call, maxOutput))),
     amount_usd: worstInput + maxOutput * rate, minimum_usd: inputUsd + Math.min(32, maxOutput) * rate,
     ...(headroom !== undefined && { headroom_usd: headroom }),
   });
@@ -363,6 +399,7 @@ export async function streamModel(input: StreamInput, profile: ModelProfile, dep
   const body = new ReadableStream<Uint8Array>({
     start: (controller) => inSpan('model.call', async (span) => {
       let usage: LanguageModelV4Usage | undefined;
+      let creation: CacheCreation | undefined;
       let served = profile.model;
       let reportedModel: string | undefined;
       let finish: Extract<LanguageModelV4StreamPart, { type: 'finish' }> | undefined;
@@ -371,8 +408,12 @@ export async function streamModel(input: StreamInput, profile: ModelProfile, dep
       let responseStatus: number | undefined;
       let emitted = false;
       let failed = false;
-      const send = (event: string, data: unknown) => {
-        if (!signal.aborted) controller.enqueue(encode.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      const send = (event: string, data: unknown, rejectionStatus?: number) => {
+        if (assistant) {
+          if (abort.signal.aborted || event === 'activity' || event === 'attempt') return;
+          if (event === 'error') data = assistantFailure(rejectionStatus, data === 'context_full');
+        }
+        if (!signal.aborted || (assistant && (event === 'error' || event === 'done'))) controller.enqueue(encode.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
       };
       const relay = (part: LanguageModelV4StreamPart) => {
         if (signal.aborted) return;
@@ -428,7 +469,8 @@ export async function streamModel(input: StreamInput, profile: ModelProfile, dep
             const { stream } = await deps.invoke({ ...call, maxOutputTokens: Math.min(maxOutput, affordable), abortSignal: signal }, () => {
               received = true;
               send('activity', null);
-            }, (model, partial) => {
+            }, (model, partial, split) => {
+              if (split) creation = split;
               if (model) served = model;
               usage = mergeUsage(usage, partial);
             }, () => { dispatched = true; }, (status) => { responseStatus = status; });
@@ -479,14 +521,27 @@ export async function streamModel(input: StreamInput, profile: ModelProfile, dep
         const code = signal.aborted ? 'model.interrupted' : message === 'secret_in_model_output' ? message :
           /context (window|length)|prompt is too long|maximum context length|input token count.*exceeds|maximum (number of )?input tokens/i.test(message) ? 'context_full' :
           status !== undefined && status >= 400 && status < 500 && !retryableStatus(status) ? 'model.permanent_failure' : 'model.call_failed';
-        if (!signal.aborted) log.warn('Provider stream failed', { provider: profile.provider, model: profile.model, code, status });
-        send('error', code);
+        const rejection = assistant && !signal.aborted && !emitted && !finish && definitiveProviderRejection(status)
+          ? status : undefined;
+        if (rejection !== undefined) {
+          log.warn('Assistant model request rejected', rejectionFields(error, rejection, deps.secrets));
+          // A refused request with no usage is final at zero. Release its
+          // exposure before done so a fresh call can use the same budget.
+          if (!usage) dispatched = false;
+        } else if (!signal.aborted) {
+          log.warn('Provider stream failed', { provider: profile.provider, model: profile.model, code, status });
+        }
+        send('error', code, rejection);
       }
-      const price = served === profile.model ? profile : profile.servedPrices?.find((item) => item.model === served);
+      const servedPrice = served === profile.model ? profile : profile.servedPrices?.find((item) => item.model === served);
+      const price = claudeAssistant && servedPrice ? assistantPrice(servedPrice) : servedPrice;
       const reserved = reservation.amount_usd ?? worstInput + maxOutput * rate;
-      const { actualUsd, pending, usage: charged } = callSettlement({ dispatched, finished: Boolean(finish), usage,
+      const { shortWrites, missingSplit } = claudeAssistant && price
+        ? assistantWrites(call, price, usage?.inputTokens.cacheWrite ?? 0, creation) : {};
+      const { actualUsd, pending: incomplete, usage: charged } = callSettlement({ dispatched, finished: Boolean(finish), usage, shortWrites,
         receivedOutputTokens: Math.ceil(receivedBytes / 3), price, reservedUsd: reserved, worstInputUsd: worstInput,
         outputCapTokens: Math.min(maxOutput, affordable) });
+      const pending = incomplete || Boolean(missingSplit);
       if (pending) log.warn('Model usage pending reconciliation', { reservation_id: reservation.reservation_id });
       const model = identifier(price?.model ?? profile.model);
       if (model) span.setAttribute('gen_ai.response.model', model);
@@ -494,7 +549,8 @@ export async function streamModel(input: StreamInput, profile: ModelProfile, dep
       span.setAttribute('gen_ai.usage.output_tokens', charged?.outputTokens.total ?? 0);
       span.setAttribute('runbook.model.cost_usd', actualUsd);
       try {
-        await deps.settle({ reservation_id: reservation.reservation_id, actual_usd: actualUsd,
+        const done = await deps.settle({ reservation_id: reservation.reservation_id, actual_usd: actualUsd,
+          ...(assistant && { served_model: price?.model ?? profile.model }),
           ...(pending && { usage_pending: true }),
           usage: charged && (charged.inputTokens.total !== undefined || charged.outputTokens.total !== undefined)
             ? { input_tokens: charged.inputTokens.total ?? 0, output_tokens: charged.outputTokens.total ?? 0,
@@ -508,8 +564,19 @@ export async function streamModel(input: StreamInput, profile: ModelProfile, dep
             send('part', finish);
           }
         }
+        if (assistant && done) send('done',done);
       } catch {
         send('error', 'model.settlement_failed');
+        // If the ledger cannot acknowledge the charge, leave the call open
+        // for reconciliation. Never report a final cost before it commits.
+        if (assistant) send('done', {
+          call_id: assistant.callId, provider: profile.provider, model: price?.model ?? profile.model, effort: assistant.effort,
+          ...modelLimits(profile.provider, price?.model ?? profile.model, profile.maxOutputTokens),
+          input_tokens: charged?.inputTokens.total ?? 0, output_tokens: charged?.outputTokens.total ?? 0,
+          cached_tokens: charged?.inputTokens.cacheRead ?? 0, cost_usd: actualUsd, final: false,
+        } satisfies AssistantDone);
+      } finally {
+        assistant?.release();
       }
       if (!abort.signal.aborted) controller.close();
     }),

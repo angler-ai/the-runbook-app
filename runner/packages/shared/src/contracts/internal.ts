@@ -2,6 +2,7 @@
 // routes"). Every call carries `Authorization: Bearer <process token>` (one
 // random token per calling process and callee, from the install's generated
 // env) on an internal network.
+import type { pricedProfile } from '../model-pricing.ts';
 import type { components } from '../generated/core-openapi.ts';
 import type { Delivery, Label } from './core.ts';
 import type { FunctionLimits } from './function-types.ts';
@@ -18,6 +19,12 @@ export interface InternalRoute {
 }
 
 export const INTERNAL_ROUTES: readonly InternalRoute[] = [
+  { process: 'vault', method: 'POST', path: '/internal/assistant/check', callers: ['api'] },
+  { process: 'vault', method: 'POST', path: '/internal/assistant/stream', callers: ['api'] },
+  { process: 'vault', method: 'DELETE', path: '/internal/assistant/{id}', callers: ['api'] },
+  { process: 'gateway', method: 'POST', path: '/assistant/stream', callers: ['api'] },
+  { process: 'api', method: 'POST', path: '/internal/assistant/reserve', callers: ['gateway'] },
+  { process: 'api', method: 'POST', path: '/internal/assistant/settle', callers: ['gateway'] },
   { process: 'worker', method: 'POST', path: '/internal/wake', callers: ['api'] },
   { process: 'vault', method: 'POST', path: '/internal/seal/{credential_id}/{field}', callers: ['api'] },
   { process: 'vault', method: 'GET', path: '/internal/ingest-key', callers: ['api'] },
@@ -255,7 +262,12 @@ export interface ClaimFence {
 }
 
 export interface MaterialPush {
-  /** Required for live step releases. Absent only for vault connection tests. */
+  assistant?: {
+    /** Body hash from the core assertion verified independently by the vault. */
+    requestHash: string;
+    profile: NonNullable<ReturnType<typeof pricedProfile>>;
+  };
+  /** Required for live step releases. Absent for vault connection tests and assistant calls. */
   claim_id?: string;
   generation?: number;
   runner_id?: string;
@@ -324,15 +336,20 @@ export interface ReserveRequest {
   capability: string;
   amount_usd: number;
   kind: 'model' | 'compute';
+  /** A worker sandbox start must take a fresh hold. Never replay an existing launch after a controller restart. */
+  exclusive_compute?: true;
   function_hold?: { vcpu_seconds: number; gib_seconds: number };
 }
+// A legacy ledger must reject retries even if the API serving the rates
+// probe supported exclusive holds. Stored reservations still use compute.
+export type ReserveWireRequest = ReserveRequest | (Omit<ReserveRequest, 'kind'> & { kind: 'compute_retry' });
 export interface ReserveResponse {
   amount_usd?: number;
   reservation_id: string;
 }
-export type BudgetLevel = 'step' | 'run' | 'agent' | 'project' | 'environment' | 'group' | 'org';
+export type BudgetLevel = 'assistant' | 'assistant_user' | 'step' | 'run' | 'agent' | 'project' | 'environment' | 'group' | 'org';
 export type BudgetPeriod = 'step' | 'run' | 'day' | 'month';
-const budgetLevels: ReadonlySet<string> = new Set<BudgetLevel>(['step', 'run', 'agent', 'project', 'environment', 'group', 'org']);
+const budgetLevels: ReadonlySet<string> = new Set<BudgetLevel>(['assistant', 'assistant_user', 'step', 'run', 'agent', 'project', 'environment', 'group', 'org']);
 /** 402 body. `level` alone is what releases before 0.3.3 sent. */
 export interface ReserveRefused {
   level: BudgetLevel | 'function_quota';
@@ -367,11 +384,13 @@ export interface SettleRequest {
 // sandbox-ctl
 
 export type SandboxSize = 'small' | 'medium' | 'large';
-export interface CreateSandboxRequest {
-  capability: string;
+// On retry the capability travels only in x-runbook-capability, so a
+// legacy controller will reject the request before attempting a launch.
+export type SandboxStartGrant = { capability: string; retry?: false } | { capability?: never; retry: true };
+export type CreateSandboxRequest = SandboxStartGrant & {
   size: SandboxSize;
   image: string;
-}
+};
 export interface CreateSandboxResponse {
   sandbox_id: string;
 }

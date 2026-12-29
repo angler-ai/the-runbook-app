@@ -154,13 +154,22 @@ function ProposalList({ project }: { project: string }) {
   );
 }
 
-function ProposalDetail({ project, proposal }: { project: string; proposal: string }) {
+export function ProposalDetail({
+  project,
+  proposal,
+  inlineAllowed,
+}: {
+  project: string;
+  proposal: string;
+  inlineAllowed?: boolean;
+}) {
   const queryClient = useQueryClient();
   const names = useDirectoryNames();
   const key = publishKeys.detail(project, proposal);
   const query = useQuery({
     queryKey: key,
     queryFn: () => publishApi.proposal(project, proposal),
+    refetchOnMount: inlineAllowed == null ? true : 'always',
     retry: false,
   });
   const attempt = useRef<{ action: 'approve' | 'reject'; digest: string; key: string }>(null);
@@ -172,6 +181,8 @@ function ProposalDetail({ project, proposal }: { project: string; proposal: stri
       return publishApi.decide(project, proposal, action, digest, attempt.current.key);
     },
     onSuccess() {
+      void queryClient.invalidateQueries({ queryKey: ['runbooks'] });
+      void queryClient.invalidateQueries({ queryKey: ['projects', project, 'runbooks'] });
       void queryClient.invalidateQueries({ queryKey: ['waiting-reviews'] });
       return queryClient.invalidateQueries({ queryKey: publishKeys.proposals(project) });
     },
@@ -186,7 +197,18 @@ function ProposalDetail({ project, proposal }: { project: string; proposal: stri
   });
   const item = query.data;
   if (query.isPending) return <p role="status">Loading publication proposal…</p>;
-  if (!item) return <p role="alert">{functionError(query.error)}</p>;
+  if (!item)
+    return (
+      <p role="alert">
+        {functionError(query.error)}
+        {inlineAllowed != null &&
+          ' Ask a project administrator with publishing access to review the proposal.'}
+      </p>
+    );
+  const forbidden = decision.error instanceof ApiError && decision.error.status === 403;
+  const complete = item.review.after_source != null && !query.isError;
+  const canDecide =
+    inlineAllowed == null || (inlineAllowed && complete && !query.isFetching && !forbidden);
   const failed =
     decision.error instanceof ApiError && decision.error.code === 'publish.proposal_stale';
   const staleCode =
@@ -233,7 +255,22 @@ function ProposalDetail({ project, proposal }: { project: string; proposal: stri
           {failed && ` ${staleReason(staleCode)}`} Prepare a new proposal for the current draft.
         </p>
       )}
-      {item.status === 'open' && !failed && sessionStore.isCookieSession() && (
+      {inlineAllowed != null && item.status === 'open' && (
+        <>
+          {(!inlineAllowed || forbidden) && (
+            <p>
+              A project administrator with publishing access must decide. Independent review may be
+              required.
+            </p>
+          )}
+          {!complete && (
+            <p>
+              The complete review is unavailable here. Open the full page to check the proposal.
+            </p>
+          )}
+        </>
+      )}
+      {canDecide && item.status === 'open' && !failed && sessionStore.isCookieSession() && (
         <div className="flex flex-wrap gap-2">
           <Button
             disabled={decision.isPending}

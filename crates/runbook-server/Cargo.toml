@@ -7,6 +7,7 @@ publish.workspace = true
 license = "AGPL-3.0-only"
 
 [dependencies]
+pulldown-cmark = { version = "=0.13.5", default-features = false }
 base64 = "0.22"
 clap = "4"
 email_address = "0.2"
@@ -41,6 +42,7 @@ hyper-util = { version = "0.1", features = ["tokio", "service"] }
 serde_urlencoded = "0.7"
 url = "2"
 # C1 webhook delivery: both already locked through the CLI's ureq/rustls.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 ureq = { version = "2", default-features = false, features = ["tls"] }
 ring = { version = "0.17", default-features = false }
 # U25: Last-Modified/If-Modified-Since dates; already locked through hyper.
@@ -61,8 +63,10 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
 opentelemetry-http = { version = "=0.33.1", default-features = false }
 opentelemetry-otlp = { version = "=0.33.1", default-features = false, features = ["http-proto", "trace"] }
 
+jsonschema = { version = "0.61.0", default-features = false }
+
 [dev-dependencies]
+tokio = { version = "=1.54.1", features = ["test-util"] }
 runbook-contract = { path = "../runbook-contract" }
 # REP2: reads the PDF export back in route tests.
 runbook-report-pdf = { path = "../runbook-report-pdf" }
-jsonschema = { version = "0.61.0", default-features = false }

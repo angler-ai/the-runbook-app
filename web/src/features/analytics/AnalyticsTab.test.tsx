@@ -755,3 +755,32 @@ test('explains Slack refusals and selects a time zone from search results', asyn
     'America/Los_Angeles',
   );
 });
+
+test('shows assistant costs without assigning them to a project or a run', async () => {
+  openPage(path + '&view=costs&split=project');
+  server.use(
+    http.get('*/v1/orgs/:org/analytics/breakdown', () =>
+      HttpResponse.json({
+        by: 'project',
+        truncated: false,
+        items: [
+          {
+            ...metrics,
+            key: '',
+            label: '',
+            runs: 0,
+            assistant_usd: 0.34,
+            total_usd: 0.34,
+            model_usd: 0,
+            share: 1,
+          },
+        ],
+      }),
+    ),
+  );
+  const table = await screen.findByRole('table', { name: 'Cost by project' });
+  expect(within(table).getByText('No project')).toBeVisible();
+  expect(within(table).getByText('Assistant')).toBeInTheDocument();
+  expect(within(table).getAllByText('$0.34')).toHaveLength(2);
+  expect(within(table).queryByRole('button', { name: 'No project' })).toBeNull();
+});

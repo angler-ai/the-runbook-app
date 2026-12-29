@@ -31,6 +31,24 @@ so `https://localhost` or an address on a private network won't work. Use
 the URL your browser opens the web app at, if it's public.
 </Aside>
 
+## Explore a runbook in chat
+
+In clients that support MCP Apps, ask to read a draft or version, validate
+or save a draft, publish it, or compare versions. Select a step to see its
+dependencies, conditions and any problems. A comparison marks added,
+changed and removed steps.
+
+Drag to pan, use **Fit** for an overview, or choose **Step list** for a
+text view. With a step focused, use the arrow keys to move, Enter to see
+details and Escape to close them. **Open in The Runbook** is available
+when the tool has a project and runbook ID, the instance uses HTTPS and
+the client supports links.
+
+The graph makes no network requests. It travels in tool result metadata,
+so the assistant still receives the full text, including the YAML when
+it reads a draft or version. If the result with the graph would exceed
+256 KiB, the server leaves out the graph and keeps the full text.
+
 ## Claude
 
 Works in Claude on the web, Claude Desktop and the mobile apps (one setup,

@@ -901,3 +901,64 @@ fn orphan_pem_end(lines: &[String]) -> Option<usize> {
     }
     None
 }
+
+/// Editable source can contain schema keys, assignments and template
+/// expressions. Match credential formats only and preserve every other byte.
+pub fn source(text: &str) -> std::borrow::Cow<'_, str> {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+        r"(?s)-----BEGIN (?:[A-Z0-9-]+ )*PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9-]+ )*PRIVATE KEY-----|\z)",
+        r"|trb_(?:pat|svc|gsy|exe|exr)_[A-Za-z0-9_-]{43}",
+        r"|(?:AKIA|ASIA)[A-Z0-9]{16}",
+        r"|\b(?:gh[pos]_|github_pat_|xox[a-z]-|sk-|AIza)[A-Za-z0-9_-]{16,}"
+    )).unwrap()
+    });
+    SECRET.replace_all(text, |captures: &regex::Captures<'_>| {
+        let value = &captures[0];
+        if value.starts_with("-----") {
+            Kind::Pem.marker()
+        } else if value.starts_with("gh") {
+            Kind::Github.marker()
+        } else if value.starts_with("xox") {
+            Kind::Slack.marker()
+        } else if value.starts_with("AKIA") || value.starts_with("ASIA") {
+            Kind::Aws.marker()
+        } else {
+            Kind::Token.marker()
+        }
+    })
+}
+
+/// A generated edit must never turn a hidden value into placeholder text.
+/// Compare counts per kind so a literal marker in documentation can survive.
+pub fn introduces_marker(before: &str, after: &str) -> bool {
+    if !after.contains("[REDACTED") && !after.contains("[redacted") {
+        return false;
+    }
+    Kind::ALL
+        .iter()
+        .map(|kind| kind.marker())
+        .chain(["[redacted]", "[REDACTED]"])
+        .any(|marker| after.matches(marker).count() > before.matches(marker).count())
+}
+
+#[test]
+fn assistant_source_masks_only_formats_and_rejects_new_markers() {
+    let text =
+        "api_token: {type: string, required: true}\r\ntoken = os.environ.get(\"API_TOKEN\")\n";
+    assert_eq!(source(text), text);
+    for secret in [
+        format!("sk-ant-{}", "a".repeat(40)),
+        format!("ghp_{}", "a".repeat(36)),
+        "-----BEGIN PRIVATE KEY-----\nexample\n-----END PRIVATE KEY-----".into(),
+    ] {
+        let raw = format!("{text}{secret}\n");
+        let clean = source(&raw);
+        assert!(!clean.contains(&secret) && clean.starts_with(text) && clean.ends_with('\n'));
+        assert!(introduces_marker(&raw, &clean));
+        assert!(!introduces_marker(&clean, &clean));
+        assert!(introduces_marker(&clean, &format!("{clean}{clean}")));
+    }
+}

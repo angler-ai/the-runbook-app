@@ -1,6 +1,7 @@
 //! Native PostgreSQL adapter. Connection details never enter error messages.
 pub mod analytics;
 mod archives;
+pub mod assistant;
 mod blob;
 pub mod blob_copy;
 pub mod cost_reports;

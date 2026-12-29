@@ -10,12 +10,14 @@ on:
     branches: [main]
     paths:
       - 'web/**'
+      - 'crates/runbook-mcp/resources/graph.html'
       - 'api/openapi.draft.json'
       - 'api/examples/**'
       - '.github/workflows/web.yml'
   pull_request:
     paths:
       - 'web/**'
+      - 'crates/runbook-mcp/resources/graph.html'
       - 'api/openapi.draft.json'
       - 'api/examples/**'
       - '.github/workflows/web.yml'

@@ -92,6 +92,9 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
         if route.method == "GET" && route.path == "/v1/runbooks/{rb}/versions/{version}" {
             parameters.push(json!({"name":"dependencies","in":"query","schema":{"type":"boolean","default":false},"description":"true adds the version's pinned function and skill dependencies (mirror pull). An unresolvable function pin is 422 function.pin_unresolvable."}));
         }
+        if route.method == "POST" && route.path == "/v1/projects/{p}/skills" {
+            parameters.push(json!({"name":"If-Match","in":"header","required":false,"schema":{"type":"string"},"description":"Optional expected head for the skill name in SKILL.md. Supply a quoted skill- followed by the current hash, or a quoted skill-new when creating a name. A stale head returns 412 skill.head_changed."}));
+        }
         if route.method == "GET" && route.path == "/v1/projects/{p}/skills/{hash}" {
             parameters.push(json!({"name":"files","in":"query","schema":{"type":"boolean","default":false},"description":"true adds each file's base64 `content` (CLI1 `runbook skill pull`). Any value other than true or false is 400 request.invalid_query."}));
         }
@@ -120,6 +123,7 @@ pub(super) fn register(paths: &mut Map<String, Value>) {
         // 64 KiB (`field_caps`).
         if route.method == "POST" && route.path == "/v1/projects/{p}/skills" {
             op["responses"]["422"]["x-error-codes"] = json!(["request.value_too_large"]);
+            op["responses"]["412"]["x-error-codes"] = json!(["skill.head_changed"]);
         }
         if route.method == "GET" && route.path == "/v1/runbooks/{rb}/versions/{version}" {
             op["responses"]["422"]["x-error-codes"] = json!(["function.pin_unresolvable"]);

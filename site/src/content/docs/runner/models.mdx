@@ -32,3 +32,43 @@ Both types list Claude models only. Every model ID starts with `claude-`, for ex
 For the CLI, the corresponding provider fields are `type: "vertex"` or `"vertex-gemini"`, `auth: "attached"`, `project_id`, `region`, `models`, and `sharing`. Omit `credential_id` and `endpoint`. To rebind an existing provider, pass the full new destination as `confirm_binding`, including `/v1/projects/PROJECT/locations/LOCATION/publishers/PUBLISHER/models`.
 
 The rebind confirmation checks the displayed destination against the destination in the same request. For catalog proposals, the organization administrator’s approval confirms the proposed destination. The vault applies the installer’s allowlist independently of that confirmation.
+
+## Assistant model
+
+An organization administrator can select a native group and a model
+profile under **Organization settings > Assistant**. Share the group,
+profile and provider with all projects. A stored model credential must also
+be shared with all projects and allow that group. Attached Vertex identities
+use the vault's configured targets. Bedrock and Anthropic Runner sessions
+are unavailable for assistant calls.
+
+The setup check verifies access and pricing without sending a model
+request. For each call, the vault releases only the selected model
+credential to the gateway. The release ends when the call ends or the
+credential is revoked, and lasts at most ten minutes. Custom deployments
+must set `RUNNER_DECISION_GATEWAY_URL` on runner-api to the gateway's
+private control address.
+
+On the Claude API and Vertex, the assistant asks Claude to drop a saved
+thinking block if its signed conversation prefix no longer matches.
+This uses `thinking.block_binding.prefix_mismatch_behavior` set to
+`drop_block` with the `thinking-binding-controls-2026-08-01` beta on
+[models with prefix checks](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks).
+Keep tools, system instructions and earlier messages stable. Recomputing
+discarded reasoning can cost extra.
+
+For a provider refusal before output, check the gateway warning
+`Assistant model request rejected`. It includes `provider_status`,
+`error_class` and, when available in a recognized format,
+`provider_request_id`. The gateway omits the provider's message, prompt
+and tool content.
+
+- A prompt that exceeds the model context limit returns `assistant.context_length`.
+- Other HTTP 400 errors return `assistant.request_invalid`.
+- HTTP 429 and 5xx return `assistant.model_unavailable`.
+- Other provider failures, including a failure after output starts,
+  return `assistant.model_failed`.
+
+A refusal with no usage settles at zero. Wait for the `done` event before
+retrying with a new call ID. See [assistant budgets](/runner/budgets/#assistant-calls)
+for cache pricing and interrupted calls.

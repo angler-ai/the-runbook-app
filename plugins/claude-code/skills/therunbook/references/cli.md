@@ -426,6 +426,13 @@ and approvals. Reuse its exact `source_sequence`.
 | `reassign_step` | `runbook step reassign <step_run_id> --to <to> --revision <revision> --json` | Reassign a step to a routing choice at its current revision. |
 | `record_late_result` | `runbook run record-result <step_run_id> --reason <reason> --outputs <outputs> --json` | Amend a timed-out step without running it again. Human project admins. |
 | `test_runbook_draft` | `runbook run test <runbook> --revision <revision> --json` | Test a draft revision. A reachable write-labelled host blocks the test before start and identifies the agent and host. Functions require the browser. |
+| `get_assistant_settings` | `runbook org assistant settings --json` | Read settings and ETag. |
+| `update_assistant_settings` | `runbook org assistant update --file <file> --etag <etag> --json` | Administrator only. |
+| `get_assistant_usage` | `runbook org assistant usage --from <from> --to <to> --json` | Inclusive UTC dates. |
+| `list_assistant_conversations` | `runbook org assistant list --json` | Your conversations only. |
+| `create_assistant_conversation` | `runbook org assistant create --json` | Start an empty conversation. |
+| `get_assistant_conversation` | `runbook org assistant get <id> --json` | Read your conversation. |
+| `delete_assistant_conversation` | `runbook org assistant delete <id> --yes --json` | Delete your conversation. |
 | `org_analytics` | `runbook org analytics summary --from <from> --to <to> --json` | Also series, breakdown and runs. Use --bucket for series and --by for breakdown. |
 | `list_slack_apps` | `runbook org slack-app list --json` | Organization admins can list names, slugs, enabled state and allowed projects with a human CLI login. No secrets. |
 | `get_slack_app` | `runbook org slack-app get <app_id> --json` | Read Slack app settings. |

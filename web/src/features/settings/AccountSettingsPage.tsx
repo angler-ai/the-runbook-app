@@ -1,3 +1,5 @@
+import { useMe } from '../../api/hooks';
+import { AccountHistory } from '../assistant/AccountHistory';
 import { FramedCard } from '../../ui/layout/FramedCard';
 import { PageHeader } from '../../ui/layout';
 import { Link } from '@tanstack/react-router';
@@ -31,6 +33,7 @@ export function AccountSettingsPage() {
   const [template, setTemplate] = useState<TokenTemplate | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
+  const me = useMe().data;
   const isPat = isPatSession();
   const isCookie = isCookieSession();
 
@@ -122,6 +125,12 @@ export function AccountSettingsPage() {
         </Link>
       </FramedCard>
 
+      {isCookie && me?.org.id && me.credential.scopes?.includes('executions:read') && (
+        <AccountHistory
+          org={me.org.id}
+          canDelete={me.credential.scopes.includes('executions:act')}
+        />
+      )}
       <Tabs value={tab} onValueChange={(val) => setTab(val as typeof tab)}>
         <TabsList className="mb-6">
           <TabsTrigger value="sessions">Sessions</TabsTrigger>
