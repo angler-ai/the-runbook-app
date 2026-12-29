@@ -25,6 +25,10 @@ pub struct Progress {
     pub delivered: bool,
     #[serde(default)]
     pub plain: bool,
+    #[serde(default)]
+    pub sections: bool,
+    /// Absent on jobs written before Markdown replies.
+    pub rich: Option<bool>,
     pub approvals: Vec<String>,
     pub pending: Option<String>,
     #[serde(default)]
@@ -32,7 +36,13 @@ pub struct Progress {
     #[serde(default)]
     pub wait_notified: bool,
     pub visible: bool,
+    /// Only 0.7.2 set eyes. Keep it until cleanup, even across answer checkpoints.
     pub eyes: bool,
+    #[serde(default)]
+    pub robot: bool,
+    /// Slack refused the working status, so only the reaction is used.
+    #[serde(default)]
+    pub status_refused: bool,
     pub redaction: Option<bool>,
 }
 pub struct Reply {

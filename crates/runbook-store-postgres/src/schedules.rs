@@ -10,7 +10,7 @@ use tokio_postgres::Client;
 pub(crate) struct Index {
     #[serde(skip)]
     pub(crate) metrics: Vec<runbook_core::analytics::MetricDefinition>,
-    title: String,
+    pub(crate) title: String,
     schedules: Vec<(String, String, String)>,
     webhooks: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

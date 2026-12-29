@@ -66,6 +66,17 @@ fn signed_events_are_scoped_deduplicated_and_private() {
         assert_eq!(send(&wrong, "1", "secret").status, 401);
     }
     assert!(b.slack.borrow().events.is_empty());
+    let mut link = p.clone();
+    link["event"] = json!({"type":"link_shared","user":"U2","channel":"C1","message_ts":"1.2","links":[{"url":"https://example.org/x/exe_00000000000000000000000001"}]});
+    assert_eq!(send(&link, "1", "wrong").status, 401);
+    for field in ["team_id", "api_app_id"] {
+        let mut wrong = link.clone();
+        wrong[field] = json!("other");
+        assert_eq!(send(&wrong, "1", "secret").status, 401);
+    }
+    assert_eq!(b.slack.borrow().cards, 0);
+    assert_eq!(send(&link, "1", "secret").status, 200);
+    assert_eq!(b.slack.borrow().cards, 1);
     assert_eq!(
         send(
             &json!({"type":"url_verification","challenge":"xyz"}),

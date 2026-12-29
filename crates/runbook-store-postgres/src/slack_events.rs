@@ -11,7 +11,7 @@ use runbook_core::{
     start::StartRecord,
 };
 use runbook_engine::SlackMessage;
-use runbook_model::{ExecutionId, RunbookId, VersionId};
+use runbook_model::{ExecutionId, RunbookId};
 use tokio_postgres::{Client, Row};
 const INVALID: StoreError = StoreError::Backend("slack.invalid_row");
 const STALE: StoreError = StoreError::InvalidBatch("slack.stale");
@@ -23,6 +23,19 @@ pub(crate) async fn now(c: &Client) -> Result<i64, StoreError> {
     .await
     .map_err(db)?
     .get(0))
+}
+
+// A thread remembers the publication that opened it. Only its owning
+// runbook can continue the conversation, even if another takes the channel.
+async fn owns_thread(
+    c: &Client,
+    org: &str,
+    project: &str,
+    runbook: &str,
+    followed: Option<&str>,
+) -> Result<bool, StoreError> {
+    Ok(c.query_opt("SELECT 1 FROM runbook.runbook_version WHERE org_id=$1 AND project_id=$2 AND runbook_id=$3 AND version_id=$4",
+        &[&org,&project,&runbook,&followed]).await.map_err(db)?.is_some())
 }
 
 pub(crate) async fn accept(
@@ -137,7 +150,10 @@ pub(crate) async fn accept(
         let Some(route) = index.slack.iter().find(|r| r.matches_message(&a.slug, &m)) else {
             continue;
         };
-        if follow && (!route.follows() || thread.get::<_, Option<&str>>(1) != Some(version)) {
+        if follow
+            && (!route.follows()
+                || !owns_thread(c, org, project, row.get(1), thread.get(1)).await?)
+        {
             return Ok(false);
         }
         let target = if stop { active.as_deref() } else { None };
@@ -145,8 +161,8 @@ pub(crate) async fn accept(
         if let Some(active) = target
             && c.query_opt(
                 "SELECT 1 FROM runbook.slack_message WHERE execution_id=$1 AND app_id=$2
-             AND org_id=$3 AND version_id=$4",
-                &[&active, &a.id, &org, &version],
+             AND org_id=$3 AND project_id=$4 AND runbook_id=$5",
+                &[&active, &a.id, &org, &project, &row.get::<_, &str>(1)],
             )
             .await
             .map_err(db)?
@@ -222,7 +238,6 @@ pub(crate) async fn accept(
 pub struct Job {
     pub scope: TenantScope,
     pub runbook: RunbookId,
-    pub version: VersionId,
     pub app_id: String,
     pub messages: Vec<SlackMessage>,
     pub received: i64,
@@ -340,7 +355,6 @@ impl PostgresExecutionStore {
                     .get::<_, &str>("runbook_id")
                     .parse()
                     .map_err(|_| INVALID)?,
-                version: version.parse().map_err(|_| INVALID)?,
                 app_id,
                 messages,
                 received: first.get("received"),
@@ -466,33 +480,69 @@ pub(crate) async fn fence(
         .map_err(db)?
         .ok_or(STALE)?;
     let app: &str = t.get(0);
-    // The caller evaluated the latest matching trigger, including its new
-    // access policy. Recheck publication under the runbook lock below.
-    let repinned = c
-        .execute(
-            "UPDATE runbook.slack_message SET version_id=$2
-        WHERE claim_id=$1 AND state='waiting' AND version_id<>$2 AND stop_execution IS NULL
-        AND (mentioned OR channel_kind='im') AND org_id=$3 AND project_id=$4 AND runbook_id=$5",
+    // Recheck publication under the runbook lock. Repin the whole
+    // authorized batch, or only its final mention if following was disabled.
+    let route = c
+        .query_opt(
+            "SELECT v.trigger_index,a.slug,v.version_id=$4 FROM runbook.project p
+         JOIN runbook.slack_app a ON a.org_id=p.org_id AND a.id=$5
+         JOIN runbook.runbook_version v ON v.org_id=p.org_id AND v.project_id=p.project_id
+         WHERE p.org_id=$1 AND p.project_id=$2 AND NOT p.archived AND v.runbook_id=$3
+         AND v.number IS NOT NULL ORDER BY v.number DESC LIMIT 1 FOR SHARE OF p",
             &[
-                &claim,
-                &record.version_id.as_str(),
                 &org,
                 &project,
                 &record.runbook_id.as_str(),
+                &record.version_id.as_str(),
+                &app,
             ],
         )
         .await
         .map_err(db)?
-        == 1;
-    if repinned {
-        c.execute(
+        .ok_or(STALE)?;
+    if !route.get::<_, bool>(2) {
+        return Err(STALE);
+    }
+    let index: Index = decode(route.get::<_, Option<&str>>(0).ok_or(STALE)?)?;
+    let message_row = c
+        .query_opt(
+            "SELECT * FROM runbook.slack_message WHERE claim_id=$1 AND state='waiting'
+         ORDER BY seq DESC LIMIT 1",
+            &[&claim],
+        )
+        .await
+        .map_err(db)?
+        .ok_or(STALE)?;
+    let last_message = message(&message_row);
+    let follows = index
+        .slack
+        .iter()
+        .find(|r| r.matches_message(route.get(1), &last_message))
+        .ok_or(STALE)?
+        .follows();
+    let dropped = c
+        .execute(
             "UPDATE runbook.slack_message SET state='dropped',body=NULL
-          WHERE claim_id=$1 AND version_id<>$2 AND state='waiting'",
-            &[&claim, &record.version_id.as_str()],
+        WHERE claim_id=$1 AND state='waiting' AND NOT mentioned AND channel_kind<>'im' AND NOT $2",
+            &[&claim, &follows],
         )
         .await
         .map_err(db)?;
-    }
+    c.execute(
+        "UPDATE runbook.slack_message SET version_id=$2,follow_ups=$6
+        WHERE claim_id=$1 AND state='waiting' AND stop_execution IS NULL
+        AND org_id=$3 AND project_id=$4 AND runbook_id=$5",
+        &[
+            &claim,
+            &record.version_id.as_str(),
+            &org,
+            &project,
+            &record.runbook_id.as_str(),
+            &follows,
+        ],
+    )
+    .await
+    .map_err(db)?;
     let rows = c
         .query(
             "SELECT seq,sender,mentioned,channel_kind,follow_ups FROM runbook.slack_message
@@ -509,13 +559,7 @@ pub(crate) async fn fence(
         )
         .await
         .map_err(db)?;
-    if rows.len()
-        != if repinned {
-            1
-        } else {
-            t.get::<_, i32>(3) as usize
-        }
-    {
+    if rows.len() + dropped as usize != t.get::<_, i32>(3) as usize {
         return Err(STALE);
     }
     let last = rows.last().ok_or(STALE)?;
@@ -524,26 +568,7 @@ pub(crate) async fn fence(
     let includes_follow = follow || rows.len() > 1;
     if includes_follow
         && (t.get::<_, i64>(4) <= at
-            || t.get::<_, Option<&str>>(5) != Some(record.version_id.as_str()))
-    {
-        return Err(STALE);
-    }
-    if c.query_opt(
-        "SELECT 1 FROM runbook.project p
-        WHERE p.org_id=$1 AND p.project_id=$2 AND NOT p.archived
-        AND $4=(SELECT version_id FROM runbook.runbook_version
-          WHERE org_id=$1 AND project_id=$2 AND runbook_id=$3 AND number IS NOT NULL
-          ORDER BY number DESC LIMIT 1) FOR SHARE OF p",
-        &[
-            &org,
-            &project,
-            &record.runbook_id.as_str(),
-            &record.version_id.as_str(),
-        ],
-    )
-    .await
-    .map_err(db)?
-    .is_none()
+            || !owns_thread(c, org, project, record.runbook_id.as_str(), t.get(5)).await?)
     {
         return Err(STALE);
     }
@@ -592,16 +617,19 @@ pub(crate) async fn fence(
     {
         return Err(StoreError::InvalidBatch("slack.rate_limit"));
     }
+    // Keep the window's original expiry until an answer is delivered.
+    // Delivery extends it only when the message and thread versions match.
     let start_follow = allowed && last.get::<_, bool>(4) && mention;
     c.execute(
         "UPDATE runbook.slack_thread SET active_execution=$1,lease_until=0,claim_id=NULL,
         followed_until=CASE WHEN $2 THEN $3 ELSE followed_until END,
-        followed_version=CASE WHEN $2 THEN $4 ELSE followed_version END WHERE claim_id=$1",
+        followed_version=CASE WHEN $2 OR $5 THEN $4 ELSE followed_version END WHERE claim_id=$1",
         &[
             &claim,
             &start_follow,
             &(at + 86400000),
             &record.version_id.as_str(),
+            &includes_follow,
         ],
     )
     .await

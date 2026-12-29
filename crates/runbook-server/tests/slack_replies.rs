@@ -2,9 +2,12 @@ include!("support/slack.rs");
 
 #[derive(Default)]
 struct Slack {
+    reacted: std::cell::RefCell<Vec<String>>,
     status: std::cell::RefCell<Vec<String>>,
     posts: std::cell::RefCell<Vec<Value>>,
     reject: bool,
+    reject_rich: bool,
+    legacy_eyes: bool,
     timeout_status: bool,
     status_error: &'static str,
     lose_ack: std::cell::Cell<bool>,
@@ -51,8 +54,25 @@ impl SlackTransport for Slack {
                     .borrow_mut()
                     .push(v["status"].as_str().unwrap().into());
             }
-            "reactions.add" | "reactions.remove" => self.status.borrow_mut().push(m.into()),
+            "reactions.add" | "reactions.remove" => {
+                let v = v.unwrap();
+                assert_eq!(
+                    v["name"],
+                    if self.legacy_eyes {
+                        "eyes"
+                    } else {
+                        "robot_face"
+                    }
+                );
+                self.status.borrow_mut().push(m.into());
+                self.reacted
+                    .borrow_mut()
+                    .push(v["timestamp"].as_str().unwrap().into());
+            }
             "chat.postMessage" => {
+                if self.reject_rich && v.unwrap()["blocks"][0]["type"] == "markdown" {
+                    return Err("slack_msg_blocks_too_long".into());
+                }
                 if v.unwrap().get("blocks").is_some() && !self.block_error.get().is_empty() {
                     return Err(self.block_error.get().into());
                 }
@@ -66,7 +86,28 @@ impl SlackTransport for Slack {
                 }
                 return Ok(json!({"ts":"99.1"}));
             }
-            "conversations.replies" => return Ok(json!({"messages":self.posts.borrow().clone()})),
+            "conversations.replies" => {
+                // Slack markdown blocks “ignore block_id and don't retain it”.
+                if !q.contains(&("include_all_metadata", "true")) {
+                    let messages: Vec<_> = self.posts.borrow().iter().enumerate().map(|(i, post)| {
+                        json!({"user":"U1","ts":format!("99.{i}"),"text":post["text"]})
+                    }).collect();
+                    return Ok(json!({"messages":messages}));
+                }
+                let messages: Vec<_> = self
+                    .posts
+                    .borrow()
+                    .iter()
+                    .map(|m| {
+                        if m["metadata"].is_null() {
+                            m.clone()
+                        } else {
+                            json!({"metadata":m["metadata"]})
+                        }
+                    })
+                    .collect();
+                return Ok(json!({"messages":messages}));
+            }
             _ => return Fake { bad: "" }.slack_api(t, m, q, v).await,
         }
         Ok(json!({}))
@@ -75,7 +116,7 @@ impl SlackTransport for Slack {
 
 #[tokio::test]
 #[ignore = "private Postgres"]
-async fn queued_indicator_clears_on_delete_or_falls_back_to_eyes() {
+async fn queued_indicator_always_reacts_and_clears_on_delete() {
     for reject in [true, false] {
         let mut db = database::TestDatabase::create_from_env().await.unwrap();
         let result = AssertUnwindSafe(async {
@@ -106,12 +147,57 @@ async fn queued_indicator_clears_on_delete_or_falls_back_to_eyes() {
             assert_eq!(
                 *http.status.borrow(),
                 if reject {
-                    ["reactions.add", "reactions.remove"]
+                    vec!["reactions.add"]
                 } else {
-                    ["processing", "active"]
+                    vec!["processing", "reactions.add", "active"]
                 }
             );
             assert!(http.posts.borrow().is_empty());
+        })
+        .catch_unwind()
+        .await;
+        db.finish(result).await;
+    }
+}
+#[tokio::test]
+#[ignore = "private Postgres"]
+async fn a_reply_marks_the_main_message_unless_the_status_is_refused() {
+    for reject in [true, false] {
+        let mut db = database::TestDatabase::create_from_env().await.unwrap();
+        let result = AssertUnwindSafe(async {
+            let (config, admin, store, app) = seed(&db).await;
+            let mut d = worker(&config);
+            let http = Slack {
+                reject,
+                ..Default::default()
+            };
+            // A mention inside a thread that someone else started.
+            store.accept(&app, event(2, 1, true)).await.unwrap();
+            d.slack_reply_pass_with(&http).await.unwrap();
+            let ts = "2.1".into();
+            let channel = "C1".into();
+            store
+                .accept(&app, Incoming::Delete { channel, ts })
+                .await
+                .unwrap();
+            for _ in 0..2 {
+                admin
+                    .client()
+                    .batch_execute("UPDATE runbook.slack_reply SET due=0")
+                    .await
+                    .unwrap();
+                d.slack_reply_pass_with(&http).await.unwrap();
+            }
+            if reject {
+                assert_eq!(*http.reacted.borrow(), ["2.1", "2.1"]);
+                assert_eq!(*http.status.borrow(), ["reactions.add", "reactions.remove"]);
+            } else {
+                assert_eq!(*http.reacted.borrow(), ["1.1"]);
+                assert_eq!(
+                    *http.status.borrow(),
+                    ["processing", "reactions.add", "active"]
+                );
+            }
         })
         .catch_unwind()
         .await;
@@ -164,14 +250,24 @@ async fn check_delivery(db: &database::TestDatabase) {
             .unwrap()
             .starts_with("Stopped.")
     );
+    // Simulate a pre-upgrade bot post with only the original section marker.
+    let marker = http.posts.borrow()[0]["client_msg_id"].clone();
+    http.posts.borrow_mut()[0] = json!({"blocks":[{"block_id":marker}]});
     c.batch_execute(
-        "UPDATE runbook.slack_reply SET due=0,done=false,part=0,progress=(progress::jsonb-'delivered')::text,uncertain=true WHERE seq=1",
+        "UPDATE runbook.slack_reply SET due=0,done=false,part=0,progress=(progress::jsonb-'delivered'-'rich'-'sections')::text,uncertain=true WHERE seq=1",
     )
     .await
     .unwrap();
     d.slack_reply_pass_with(&http).await.unwrap();
     assert_eq!(http.posts.borrow().len(), 1);
     assert!(http.status.borrow().iter().any(|entry| entry == "active"));
+    assert!(
+        !http
+            .status
+            .borrow()
+            .iter()
+            .any(|entry| entry == "reactions.remove")
+    );
     assert_eq!(other.slack_pass_with(&http).await.unwrap().started, 1);
     for (code, want) in [
         ("slack_token_revoked", SlackAppError::TokenRevoked),
@@ -238,7 +334,11 @@ async fn check_success(db: &database::TestDatabase) {
         .parse::<runbook_model::ExecutionId>()
         .unwrap();
     assert_eq!(http.posts.borrow()[0]["text"], "ok");
-    assert_eq!(http.posts.borrow()[0]["blocks"][0]["expand"], true);
+    assert_eq!(http.posts.borrow()[0]["blocks"][0]["type"], "markdown");
+    assert_eq!(
+        http.posts.borrow()[0]["metadata"]["event_type"],
+        "runbook_reply"
+    );
     for (app_id, positive) in [("other", false), (&*app.id, true), (&*app.id, false)] {
         assert_eq!(
             store
@@ -272,7 +372,10 @@ async fn check_success(db: &database::TestDatabase) {
         .unwrap();
     assert_eq!(d.slack_pass_with(&http).await.unwrap().started, 1);
     d.slack_reply_pass_with(&http).await.unwrap();
-    assert_eq!(*http.status.borrow(), ["processing", "active"]);
+    assert_eq!(
+        *http.status.borrow(),
+        ["processing", "reactions.add", "active"]
+    );
     c.batch_execute("UPDATE runbook.slack_message SET received=0 WHERE seq=1")
         .await
         .unwrap();
@@ -304,7 +407,12 @@ async fn removing_an_app_still_clears_its_indicator() {
         d.slack_reply_pass_with(&http).await.unwrap();
         assert_eq!(
             *http.status.borrow(),
-            ["processing", "processing", "active"]
+            [
+                "processing",
+                "reactions.add",
+                "processing",
+                "active"
+            ]
         );
         assert!(
             admin
@@ -504,7 +612,7 @@ async fn cleanup(db: &database::TestDatabase) {
         "reactions.add".into(),
         "chat.postMessage".into()
     ]));
-    assert!(calls.iter().any(|s| s == "reactions.remove"));
+    assert!(!calls.iter().any(|s| s == "reactions.remove"));
     assert!(calls.iter().any(|s| s == "active"));
     let c = admin.client();
     assert!(
@@ -542,7 +650,7 @@ async fn malformed_blocks_get_one_plain_run_link() {
 async fn plain(db: &database::TestDatabase) {
     let (mut d, _admin) = finished(db).await;
     let http = Slack::default();
-    http.block_error.set("slack_invalid_blocks");
+    http.block_error.set("slack_new_format_rejection");
     assert_eq!(d.slack_reply_pass_with(&http).await.unwrap().delivered, 1);
     assert_eq!(
         http.calls
@@ -550,7 +658,7 @@ async fn plain(db: &database::TestDatabase) {
             .iter()
             .filter(|s| *s == "chat.postMessage")
             .count(),
-        2
+        3
     );
     let posts = http.posts.borrow();
     assert_eq!(posts.len(), 1);
@@ -579,7 +687,7 @@ async fn rejection_of_plain_fallback_stops_immediately() {
                 .iter()
                 .filter(|s| *s == "chat.postMessage")
                 .count(),
-            2
+            3
         );
     })
     .catch_unwind()
@@ -637,7 +745,7 @@ async fn polling(db: &database::TestDatabase) {
         .get::<_, i64>(0),
         50
     );
-    assert_eq!(http.status.borrow().len(), 50);
+    assert_eq!(http.status.borrow().len(), 100);
     wake(&admin).await;
     let generations = || {
         c.query_one(
@@ -650,7 +758,7 @@ async fn polling(db: &database::TestDatabase) {
     assert_eq!(generations().await.unwrap().get::<_, i64>(0), before);
     c.batch_execute("UPDATE runbook.slack_reply SET progress=jsonb_set(progress::jsonb,'{refreshed}','0')::text WHERE seq=1").await.unwrap();
     d.slack_reply_pass_with(&http).await.unwrap();
-    assert_eq!(http.status.borrow().len(), 51);
+    assert_eq!(http.status.borrow().len(), 101);
 }
 
 // The browser passes the saved draft to this test. It also runs on its own
@@ -783,7 +891,7 @@ async fn status_channel_errors_fall_back_but_invalid_credentials_stop_delivery()
             let stats = d.slack_reply_pass_with(&http).await.unwrap();
             if error.ends_with("channel") || error.ends_with("not_found") {
                 assert_eq!((stats.dropped, stats.delivered), (0, 1));
-                assert_eq!(*http.status.borrow(), ["reactions.add", "reactions.remove"]);
+                assert_eq!(*http.status.borrow(), ["reactions.add"]);
                 assert_eq!(http.posts.borrow()[0]["text"], "ok");
             } else {
                 assert_eq!(stats.dropped, 1);
@@ -908,5 +1016,156 @@ async fn waiting_notice_does_not_link_to_a_silent_follow_up() {
     }))
     .catch_unwind()
     .await;
+    db.finish(result).await;
+}
+
+#[tokio::test]
+#[ignore = "private Postgres"]
+async fn metadata_reconciles_all_formats_after_lost_ack() {
+    for mode in ["markdown", "section", "plain"] {
+        let mut db = database::TestDatabase::create_from_env().await.unwrap();
+        let result = AssertUnwindSafe(async {
+            let (mut d, admin) = finished(&db).await;
+            let http = Slack {
+                reject_rich: mode == "section",
+                ..Default::default()
+            };
+            if mode == "plain" {
+                http.block_error.set("slack_invalid_blocks");
+            }
+            http.lose_ack.set(true);
+            d.slack_reply_pass_with(&http).await.unwrap();
+            let progress: String = admin
+                .client()
+                .query_one("SELECT progress FROM runbook.slack_reply", &[])
+                .await
+                .unwrap()
+                .get(0);
+            let saved: Value = serde_json::from_str(&progress).unwrap();
+            assert_eq!(saved["plain"], mode == "plain");
+            assert_eq!(saved["sections"], mode != "markdown");
+            assert_eq!(saved["rich"], true);
+            let post = http.posts.borrow()[0].clone();
+            assert_eq!(
+                post["metadata"]["event_payload"]["id"],
+                post["client_msg_id"]
+            );
+            assert_eq!(post["blocks"][0]["type"].as_str().unwrap_or("plain"), mode);
+            if mode == "section" {
+                assert_eq!(post["blocks"][0]["block_id"], post["client_msg_id"]);
+            }
+            wake(&admin).await;
+            assert_eq!(d.slack_reply_pass_with(&http).await.unwrap().delivered, 1);
+            assert_eq!(http.posts.borrow().len(), 1);
+        })
+        .catch_unwind()
+        .await;
+        db.finish(result).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "private Postgres"]
+async fn old_partial_answer_finishes_with_original_boundaries() {
+    let mut db = database::TestDatabase::create_from_env().await.unwrap();
+    let check = async {
+        let (config, admin, store, app) = seed(&db).await;
+        let text = format!("{} tail", "item ".repeat(900));
+        let old = runbook_core::slack_format::slack_messages(&text, "", true);
+        assert_eq!(old.len(), 2);
+        republish(
+            &store,
+            &SPEC
+                .replace("title: Only", "title: Only, if: '${{ false }}'")
+                .replace("reply: ok", &format!("reply: '{text}'")),
+        )
+        .await;
+        let mut d = worker(&config);
+        let http = Slack {
+            legacy_eyes: true,
+            ..Default::default()
+        };
+        store.accept(&app, event(2, 1, true)).await.unwrap();
+        assert_eq!(d.slack_pass_with(&http).await.unwrap().started, 1);
+        Box::pin(d.drain_once()).await.unwrap();
+        admin.client().batch_execute(r#"UPDATE runbook.slack_reply SET part=1,due=0,progress='{"status":"processing","refreshed":0,"attempts":0,"approvals":[],"visible":true,"eyes":true,"redaction":true}'"#).await.unwrap();
+        assert_eq!(d.slack_reply_pass_with(&http).await.unwrap().delivered, 1);
+        assert_eq!(http.posts.borrow().len(), 1);
+        assert_eq!(http.posts.borrow()[0]["text"], old[1]);
+        assert_eq!(*http.reacted.borrow(), ["2.1"]);
+        assert!(http.status.borrow().iter().any(|s| s == "reactions.remove"));
+    };
+    let result = AssertUnwindSafe(check).catch_unwind().await;
+    db.finish(result).await;
+}
+
+#[tokio::test]
+#[ignore = "private Postgres"]
+async fn transient_status_failure_allows_refresh_without_marking_the_reply() {
+    let mut db = database::TestDatabase::create_from_env().await.unwrap();
+    let check = async {
+        let (config, admin, store, app) = seed(&db).await;
+        let mut d = worker(&config);
+        store.accept(&app, event(2, 1, true)).await.unwrap();
+        for status_error in ["slack_429:60", "slack_503", "slack_unreachable", ""] {
+            let http = Slack {
+                status_error,
+                ..Default::default()
+            };
+            admin
+                .client()
+                .batch_execute("UPDATE runbook.slack_reply SET due=0, refresh=true")
+                .await
+                .unwrap();
+            d.slack_reply_pass_with(&http).await.unwrap();
+            assert!(
+                http.calls.borrow().iter().any(|s| s == "processing"),
+                "{status_error}"
+            );
+            assert!(!http.reacted.borrow().iter().any(|s| s == "2.1"));
+        }
+    };
+    db.finish(AssertUnwindSafe(check).catch_unwind().await)
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "private Postgres"]
+async fn follow_up_reads_the_delivered_answer_and_chart_table() {
+    let mut db = database::TestDatabase::create_from_env().await.unwrap();
+    let check = async {
+        let (config, _, store, app) = seed(&db).await;
+        let chart = r#"```chart
+{"type":"pie","title":"Orders","segments":[{"label":"a@example.com","value":42}]}
+```"#;
+        let text = format!("{}\n{chart}\nAnswer ends here", "a".repeat(5000));
+        republish(
+            &store,
+            &SPEC
+                .replace("title: Only", "title: Only, if: '${{ false }}'")
+                .replace("reply: ok", &format!("reply: {}", json!(text))),
+        )
+        .await;
+        let mut d = worker(&config);
+        let http = Slack::default();
+        store.accept(&app, event(1, 1, true)).await.unwrap();
+        assert_eq!(d.slack_pass_with(&http).await.unwrap().started, 1);
+        Box::pin(d.drain_once()).await.unwrap();
+        assert_eq!(d.slack_reply_pass_with(&http).await.unwrap().delivered, 1);
+        assert_eq!(
+            http.posts.borrow()[0]["blocks"][1]["type"],
+            "data_visualization"
+        );
+        let Incoming::Message { message, .. } = event(2, 1, true) else {
+            unreachable!()
+        };
+        let history = runbook_server::slack_starts::conversation(&http, "fake", "U1", &message)
+            .await
+            .unwrap();
+        assert!(history.starts_with("assistant: ") && history.ends_with("Answer ends here"));
+        assert!(history.contains("Orders") && history.contains("| 42 |"));
+        assert!(!history.contains("example.com") && history.contains("email removed"));
+    };
+    let result = AssertUnwindSafe(check).catch_unwind().await;
     db.finish(result).await;
 }

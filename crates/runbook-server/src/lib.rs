@@ -28,6 +28,7 @@ pub mod owner_recovery;
 pub mod runner_proxy;
 pub mod session;
 pub mod signing;
+pub mod slack_cards;
 mod slack_http;
 pub mod slack_replies;
 pub mod slack_starts;

@@ -359,3 +359,53 @@ impl SlackAppStore for PostgresExecutionStore {
         .await
     }
 }
+
+/// A deliberately narrow projection for Slack. Never select the execution
+/// title, step data or event body into the process rendering the card.
+pub struct SlackRunCard {
+    pub runbook: String,
+    pub status: String,
+    pub project: String,
+    pub started: Option<i64>,
+    pub duration: Option<i64>,
+}
+
+impl PostgresExecutionStore {
+    pub async fn slack_run_card(
+        &self,
+        app: &str,
+        id: &runbook_model::ExecutionId,
+    ) -> Result<Option<SlackRunCard>, StoreError> {
+        let conn = self.pool.get().await.map_err(crate::rows::connection)?;
+        let row = conn.client().query_opt(
+            "SELECT v.trigger_index::json->>'title', e.status, p.title,
+              (first_event.body::json->>'at_ms')::bigint,
+              coalesce(e.completed_at_ms, floor(extract(epoch FROM statement_timestamp())*1000)::bigint),
+              CASE WHEN v.trigger_index IS NULL THEN v.source END
+            FROM runbook.execution_owner o
+            JOIN runbook.execution e USING(execution_id)
+            JOIN runbook.project p USING(org_id,project_id)
+            JOIN runbook.slack_app a ON a.org_id=o.org_id AND a.id=$2
+            JOIN runbook.runbook_version v ON v.org_id=o.org_id AND v.project_id=o.project_id
+              AND v.runbook_id=e.runbook_id AND v.version_id=e.projection::json->>'version_id'
+            LEFT JOIN runbook.execution_event first_event ON first_event.execution_id=e.execution_id AND first_event.seq=1
+            WHERE o.org_id=$1 AND o.execution_id=$3 AND NOT p.archived AND NOT a.disabled
+              AND (a.projects IS NULL OR o.project_id=ANY(a.projects))",
+            &[&self.scope.org_id.as_str(), &app, &id.as_str()],
+        ).await.map_err(db)?;
+        Ok(row.and_then(|r| {
+            let started: Option<i64> = r.get(3);
+            let end: i64 = r.get(4);
+            Some(SlackRunCard {
+                runbook: r.get::<_, Option<String>>(0).or_else(|| {
+                    let source = r.get::<_, Option<&str>>(5)?;
+                    crate::schedules::index(source).map(|meta| meta.title)
+                })?,
+                status: r.get(1),
+                project: r.get(2),
+                started,
+                duration: started.map(|time| end.saturating_sub(time).max(0)),
+            })
+        }))
+    }
+}

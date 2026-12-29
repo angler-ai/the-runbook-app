@@ -82,6 +82,15 @@ async fn dispatch(b: &impl Backends, r: &Request) -> Result<Response, u16> {
         if payload["team_id"] != app.team_id || payload["api_app_id"] != app.api_app_id {
             return Err(401);
         }
+        if payload["type"] == "event_callback"
+            && matches!(
+                payload["event"]["type"].as_str(),
+                Some("link_shared" | "entity_details_requested")
+            )
+            && let Ok(token) = sealer.open(&token_context(id), &secrets.token)
+        {
+            b.slack_card(&app, token, &payload["event"]);
+        }
         if let Some(event) = runbook_core::slack_events::parse(&app, &payload)
             && store.accept(&app, event).await.map_err(|_| 503u16)?
         {

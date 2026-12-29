@@ -347,6 +347,9 @@ function renderSample(file) {
     ...(id === 'slack-agent' ? [
       'Follow the [Slack setup guide](/agents/slack/) before publishing. Replace the app slug and',
       'both agent names. This sample enables follow-ups. Set `follow_ups: false` for mentions and direct messages only.',
+      'Open threads keep working after publication if the same runbook still accepts follow-ups.',
+      'See [Markdown and chart examples](/agents/slack/#replies-approvals-and-feedback) and',
+      '[optional run cards](/agents/slack/#optional-run-cards).',
       '',
     ] : []),
     `Source: ${code(rel)}. CI checks it with \`runbook spec validate\`; teams,`,

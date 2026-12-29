@@ -6,7 +6,7 @@ use runbook_core::{
     ExecutionStore, StoreError,
     slack::{DecisionButton, SlackTransport},
     slack_apps::*,
-    slack_format::slack_messages,
+    slack_format::{Message, rich_messages, slack_messages},
     start::StartStore,
     webhooks::SecretSealer,
 };
@@ -33,9 +33,9 @@ impl From<StoreError> for Failure {
         }
     }
 }
-fn classify(s: String) -> Failure {
+fn classify(s: &str) -> Failure {
     use SlackAppError::*;
-    Failure::Permanent(match s.as_str() {
+    Failure::Permanent(match s {
         "slack_token_revoked" | "slack_account_inactive" => TokenRevoked,
         "slack_invalid_auth" | "slack_token_expired" => InvalidAuth,
         "slack_channel_not_found"
@@ -55,6 +55,59 @@ fn classify(s: String) -> Failure {
     })
 }
 
+// A transport failure or Slack server error may follow a successful send.
+// Leave the pending format intact so the next pass reconciles before posting.
+fn transient(error: &str) -> bool {
+    !error.starts_with("slack_")
+        || error.starts_with("slack_429:")
+        || error
+            .strip_prefix("slack_")
+            .and_then(|s| s.parse::<u16>().ok())
+            .is_some_and(|code| (500..600).contains(&code))
+        || matches!(
+            error,
+            "slack_408"
+                | "slack_429"
+                | "slack_rate_limited"
+                | "slack_ratelimited"
+                | "slack_message_limit_exceeded"
+                | "slack_unreachable"
+                | "slack_join"
+                | "slack_invalid_reply"
+                | "slack_not_ok"
+                | "slack_request_timeout"
+                | "slack_timeout"
+                | "slack_service_unavailable"
+                | "slack_fatal_error"
+                | "slack_internal_error"
+                | "slack_org_login_required"
+                | "slack_team_added_to_org"
+        )
+}
+
+fn rejected_format(error: &str) -> bool {
+    matches!(classify(error), Failure::Retry(_))
+        && !transient(error)
+        && !error.starts_with("slack_restricted_action")
+        && !matches!(
+            error,
+            "slack_401"
+                | "slack_403"
+                | "slack_not_authed"
+                | "slack_not_allowed_token_type"
+                | "slack_no_permission"
+                | "slack_access_denied"
+                | "slack_accesslimited"
+                | "slack_app_access_restricted"
+                | "slack_ekm_access_denied"
+                | "slack_enterprise_is_restricted"
+                | "slack_posting_to_channel_denied"
+                | "slack_team_access_not_granted"
+                | "slack_team_not_found"
+                | "slack_two_factor_setup_required"
+        )
+}
+
 struct Delivery<'a, T> {
     store: &'a PostgresExecutionStore,
     http: &'a T,
@@ -63,20 +116,22 @@ struct Delivery<'a, T> {
 impl<T: SlackTransport> Delivery<'_, T> {
     async fn status(&self, j: &mut Reply, status: &str) -> Result<(), Failure> {
         let clear = status == "active";
-        if clear
-            && (j.progress.status.is_empty() || j.progress.status == "active")
-            && !j.progress.eyes
-        {
+        // The thread's main message keeps its reaction. Only a reply marked
+        // because Slack refused the working status is unmarked again.
+        let legacy = j.progress.eyes;
+        let unmark = legacy || (j.progress.robot && j.progress.status_refused && j.ts != j.thread);
+        if clear && (j.progress.status.is_empty() || j.progress.status == "active") && !unmark {
             return Ok(());
         }
         if !clear && j.progress.status == status && j.now - j.progress.refreshed < REFRESH_MS {
             return Ok(());
         }
-        let reaction = json!({"channel":j.channel,"timestamp":j.ts,"name":"eyes"});
         let mut failure = None;
-        // Even if we fell back to eyes, the original status may have been
-        // accepted. Clear each indicator independently and remember success.
-        if (clear && j.progress.status != "active") || (!clear && !j.progress.eyes) {
+        // A refused status may still have been accepted. Clear each indicator
+        // independently and remember success.
+        if (clear && j.progress.status != "active")
+            || (!clear && !legacy && !j.progress.status_refused)
+        {
             j.progress.status = "pending".into();
             self.store.save_reply(j, false).await?;
             let body = json!({"channel_id":j.channel,"thread_ts":j.thread,"status":status});
@@ -95,19 +150,39 @@ impl<T: SlackTransport> Delivery<'_, T> {
                             e.as_str(),
                             "slack_channel_not_found" | "slack_not_in_channel"
                         ) => {}
-                Err(e) if clear => failure = Some(classify(e)),
+                Err(e) if clear => failure = Some(classify(&e)),
                 Err(e) => {
+                    crate::log::warning("slack", &format!("{} working status refused: {e}", j.app));
+                    let refused = !transient(&e);
                     if let f @ Failure::Permanent(
                         SlackAppError::TokenRevoked | SlackAppError::InvalidAuth,
-                    ) = classify(e)
+                    ) = classify(&e)
                     {
                         return Err(f);
                     }
-                    j.progress.eyes = true;
+                    j.progress.status_refused = refused;
+                    if refused && j.ts != j.thread {
+                        // A previous refresh may already have marked the main message.
+                        j.progress.robot = false;
+                    }
                 }
             }
         }
-        if j.progress.eyes {
+        if if clear {
+            unmark
+        } else {
+            !legacy && !j.progress.robot
+        } {
+            // People watching the channel only see the main message.
+            let ts = if legacy || j.progress.status_refused {
+                &j.ts
+            } else {
+                &j.thread
+            };
+            let name = if legacy { "eyes" } else { "robot_face" };
+            let reaction = json!({"channel":j.channel,"timestamp":ts,"name":name});
+            // Saved before the call, so an uncertain reaction is still removed.
+            j.progress.robot = !legacy;
             self.store.save_reply(j, false).await?;
             let method = if clear {
                 "reactions.remove"
@@ -119,9 +194,10 @@ impl<T: SlackTransport> Delivery<'_, T> {
                 .slack_api(self.token, method, &[], Some(&reaction))
                 .await
             {
+                Err(e) if !clear && e == "slack_missing_scope" => j.progress.robot = false,
                 Err(e) if !matches!(e.as_str(), "slack_already_reacted" | "slack_no_reaction") => {
                     if clear {
-                        let err = classify(e);
+                        let err = classify(&e);
                         failure = Some(match (failure, err) {
                             (Some(Failure::Retry(a)), Failure::Retry(b)) => {
                                 Failure::Retry(a.max(b))
@@ -133,7 +209,8 @@ impl<T: SlackTransport> Delivery<'_, T> {
                 }
                 _ => {
                     j.progress.attempts = 0;
-                    j.progress.eyes = !clear;
+                    j.progress.eyes = false;
+                    j.progress.robot = !clear;
                 }
             }
         }
@@ -154,6 +231,7 @@ impl<T: SlackTransport> Delivery<'_, T> {
                 ("channel", j.channel.as_str()),
                 ("ts", j.thread.as_str()),
                 ("limit", "200"),
+                ("include_all_metadata", "true"),
             ];
             if !cursor.is_empty() {
                 args.push(("cursor", &cursor))
@@ -162,12 +240,14 @@ impl<T: SlackTransport> Delivery<'_, T> {
                 .http
                 .slack_api(self.token, "conversations.replies", &args, None)
                 .await
-                .map_err(classify)?;
+                .map_err(|e| classify(&e))?;
             let messages = page["messages"].as_array().ok_or(Failure::Retry(0))?;
-            if messages
-                .iter()
-                .any(|m| m["client_msg_id"] == id || m["blocks"][0]["block_id"] == id)
-            {
+            if messages.iter().any(|m| {
+                m["client_msg_id"] == id
+                    || m["blocks"][0]["block_id"] == id
+                    || (m["metadata"]["event_type"] == "runbook_reply"
+                        && m["metadata"]["event_payload"]["id"] == id)
+            }) {
                 return Ok(true);
             }
             cursor = page["response_metadata"]["next_cursor"]
@@ -188,36 +268,43 @@ impl<T: SlackTransport> Delivery<'_, T> {
         &self,
         j: &mut Reply,
         key: String,
-        text: &str,
+        part: &Message,
         buttons: Vec<Value>,
         url: Option<&str>,
     ) -> Result<(), Failure> {
         let id = client_id(&j.app, &key);
         let replay = j.uncertain && j.progress.pending.as_ref().is_none_or(|k| k == &key);
         if !replay {
+            j.progress.sections = false;
             j.progress.plain = false;
         }
         j.uncertain = true;
         j.progress.pending = Some(key);
         self.store.save_reply(j, false).await?;
         if !replay || !self.seen(j, &id).await? {
-            let mut body = json!({"channel":j.channel,"thread_ts":j.thread,"client_msg_id":id,"text":text,
-            "parse":"none","link_names":false,"unfurl_links":false,"unfurl_media":false});
-            // Bot posts may come back without client_msg_id. The section
-            // ID survives in history and contains no run or message data.
-            let mut blocks = vec![
-                json!({"type":"section","expand":true,"block_id":id,"text":{"type":"mrkdwn","verbatim":true,"text":text}}),
-            ];
-            if !buttons.is_empty() {
-                blocks.push(json!({"type":"actions","elements":buttons}));
-            }
-            body["blocks"] = Value::Array(blocks);
+            let mut body = json!({"channel":j.channel,"thread_ts":j.thread,"client_msg_id":id,"text":part.text,
+                "metadata":{"event_type":"runbook_reply","event_payload":{"id":id}},
+                "parse":"none","link_names":false,"unfurl_links":false,"unfurl_media":false});
             loop {
                 if j.progress.plain {
                     body.as_object_mut().unwrap().remove("blocks");
-                    body["text"] =
-                        json!(url.map_or_else(|| text.to_owned(), |url| format!("Open run {url}")));
+                    body["text"] = json!(
+                        url.map_or_else(|| part.text.clone(), |url| format!("Open run {url}"))
+                    );
                     body["mrkdwn"] = json!(false);
+                } else {
+                    let mut blocks = if j.progress.sections || part.blocks.is_empty() {
+                        part.sections.iter().map(|text|json!({"type":"section","expand":true,"text":{"type":"mrkdwn","verbatim":true,"text":text}})).collect()
+                    } else {
+                        part.blocks.clone()
+                    };
+                    if let Some(first) = blocks.first_mut().filter(|b| b["type"] == "section") {
+                        first["block_id"] = json!(id);
+                    }
+                    if !buttons.is_empty() {
+                        blocks.push(json!({"type":"actions","elements":buttons}));
+                    }
+                    body["blocks"] = Value::Array(blocks);
                 }
                 self.store.save_reply(j, false).await?;
                 match self
@@ -226,33 +313,39 @@ impl<T: SlackTransport> Delivery<'_, T> {
                     .await
                 {
                     Ok(_) => break,
-                    Err(e)
-                        if matches!(
-                            e.as_str(),
-                            "slack_invalid_blocks"
-                                | "slack_invalid_blocks_format"
-                                | "slack_msg_too_long"
-                                | "slack_invalid_arguments"
-                                | "slack_invalid_arg_name"
-                                | "slack_no_text"
-                                | "slack_invalid_mrkdwn"
-                                | "slack_too_many_attachments"
-                                | "slack_invalid_attachments"
-                                | "slack_413"
-                        ) =>
-                    {
-                        if j.progress.plain {
-                            return Err(Failure::Permanent(SlackAppError::DeliveryFailed));
-                        }
+                    Err(e) if !j.progress.plain && rejected_format(&e) => {
                         // Checkpoint the fallback before sending. A retry after
                         // an uncertain result must reconcile the same part ID.
-                        j.progress.plain = true;
+                        if !part.blocks.is_empty() && !j.progress.sections {
+                            j.progress.sections = true;
+                        } else {
+                            j.progress.plain = true;
+                        }
                     }
-                    Err(e) => return Err(classify(e)),
+                    Err(e)
+                        if j.progress.plain
+                            && matches!(
+                                e.as_str(),
+                                "slack_invalid_blocks"
+                                    | "slack_invalid_blocks_format"
+                                    | "slack_msg_too_long"
+                                    | "slack_invalid_arguments"
+                                    | "slack_invalid_arg_name"
+                                    | "slack_no_text"
+                                    | "slack_invalid_mrkdwn"
+                                    | "slack_too_many_attachments"
+                                    | "slack_invalid_attachments"
+                                    | "slack_413"
+                            ) =>
+                    {
+                        return Err(Failure::Permanent(SlackAppError::DeliveryFailed));
+                    }
+                    Err(e) => return Err(classify(&e)),
                 }
             }
         }
         j.progress.plain = false;
+        j.progress.sections = false;
         j.progress.pending = None;
         j.uncertain = false;
         j.progress.attempts = 0;
@@ -291,7 +384,8 @@ impl<T: SlackTransport> Delivery<'_, T> {
                 if let Some(link) = &url {
                     text.push_str(&format!(" <{link}|Open run>"));
                 }
-                self.post(j, key, &text, vec![], url.as_deref()).await?;
+                self.post(j, key, &Message::legacy(text), vec![], url.as_deref())
+                    .await?;
                 j.progress.wait_notified = true;
                 self.store.save_reply(j, false).await?;
             }
@@ -438,7 +532,7 @@ impl<T: SlackTransport> Delivery<'_, T> {
                 self.post(
                     j,
                     format!("{id}/approval/{sr}"),
-                    &format!("Approval needed. <{url}|Open run>"),
+                    &Message::legacy(format!("Approval needed. <{url}|Open run>")),
                     buttons,
                     Some(&url),
                 )
@@ -468,8 +562,28 @@ impl<T: SlackTransport> Delivery<'_, T> {
             j.done = true;
             return Ok(());
         };
-        let redact = *j.progress.redaction.get_or_insert(a.redact_contacts) || a.redact_contacts;
-        let parts = slack_messages(&text, &url, redact);
+        // 0.7.2 pinned redaction before its first answer checkpoint. Keep
+        // its splitter for the entire answer, including an uncertain part 0.
+        let rich = *j
+            .progress
+            .rich
+            .get_or_insert(j.part == 0 && j.progress.redaction.is_none() && !j.uncertain);
+        let redact = *j.progress.redaction.get_or_insert(a.redact_contacts);
+        let mut parts = if rich {
+            rich_messages(&text, &url, redact)
+        } else {
+            slack_messages(&text, &url, redact)
+                .into_iter()
+                .map(Message::legacy)
+                .collect()
+        };
+        if !redact && a.redact_contacts {
+            // A stricter policy takes effect even during a retry. Mask in
+            // place so neither part boundaries nor part IDs can move.
+            for part in &mut parts {
+                part.mask_contacts();
+            }
+        }
         for (i, part) in parts.iter().enumerate().skip(j.part as usize) {
             let buttons = if feedback && i + 1 == parts.len() {
                 vec![
@@ -672,6 +786,28 @@ impl Drainer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_definite_format_rejections_change_formats() {
+        for error in [
+            "slack_unreachable",
+            "slack_join",
+            "slack_invalid_reply",
+            "slack_internal_error",
+            "slack_500",
+            "slack_429:10",
+            "slack_ratelimited",
+            "slack_not_in_channel",
+            "slack_no_permission",
+            "slack_invalid_auth",
+            "slack_missing_scope",
+            "slack_restricted_action_thread_locked",
+        ] {
+            assert!(!rejected_format(error), "{error}");
+        }
+        assert!(rejected_format("slack_msg_blocks_too_long"));
+        assert!(rejected_format("slack_unknown_block_error"));
+    }
+
     #[test]
     fn limit_notices_never_include_runner_detail() {
         assert_eq!(

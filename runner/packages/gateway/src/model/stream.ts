@@ -43,6 +43,17 @@ export function validateCall(profile: ModelProfile, call: StreamInput['request']
   if (call.tools !== undefined && (!Array.isArray(call.tools) ||
       call.tools.some((tool) => !tool || tool.type !== 'function'))) denied();
   if (call.toolChoice && !['auto', 'none', 'required', 'tool'].includes(call.toolChoice.type)) denied();
+  const requiresThinking = (model: string) => /(?:^|\/)claude-(?:opus|sonnet)-5-6(?:[-@]\d{8})?$/.test(model);
+  const fallbackModels = call.providerOptions?.anthropic?.fallbacks;
+  if ((profile.provider === 'anthropic' || profile.provider === 'vertex') &&
+      (requiresThinking(profile.model) || (Array.isArray(fallbackModels) &&
+        fallbackModels.some(entry => entry && typeof entry === 'object' && 'model' in entry &&
+          typeof entry.model === 'string' && requiresThinking(entry.model))))) {
+    const thinking = call.providerOptions?.anthropic?.thinking;
+    if (call.toolChoice?.type === 'required' || call.toolChoice?.type === 'tool' ||
+        (thinking !== undefined && (!thinking || typeof thinking !== 'object' ||
+          !('type' in thinking) || thinking.type !== 'adaptive'))) denied();
+  }
   const inspect = (options: LanguageModelV4CallOptions['providerOptions'], allowed: ReadonlySet<string>, part = false) => {
     if (!options) return;
     for (const [name, values] of Object.entries(options)) {

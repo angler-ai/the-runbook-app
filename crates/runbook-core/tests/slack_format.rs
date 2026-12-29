@@ -143,3 +143,269 @@ fn long_answers_split_between_lines_or_words() {
         );
     }
 }
+
+use runbook_core::slack_format::rich_messages;
+use serde_json::json;
+
+#[test]
+fn markdown_and_charts_preserve_order_and_safety() {
+    let chart = r#"```chart
+{"type":"line","title":"test\u0040example.com","categories":["A","B"],"series":[{"name":"Sales","values":[2,-3]}],"y_label":"USD"}
+```"#;
+    let parts = rich_messages(
+        &format!(
+            "# Heading\n• *old* **new** _ok_ `*code*`\n{chart}\n[doc](https://example.org) [bad](javascript:alert) @here <@U1> <!subteam^S1>\n{chart}\n{chart}"
+        ),
+        "https://run",
+        true,
+    );
+    assert_eq!(parts.len(), 1);
+    let b = &parts[0].blocks;
+    assert_eq!(b[0]["type"], "markdown");
+    assert!(
+        b[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("- **old** **new** _ok_ `*code*`")
+    );
+    // Slack data visualization: “each point's label must match one of those categories”.
+    assert_eq!(
+        b[1],
+        json!({"type":"data_visualization","title":"[email removed]","chart":{
+        "type":"line","axis_config":{"categories":["A","B"],"y_label":"USD"},
+        "series":[{"name":"Sales","data":[{"label":"A","value":2},{"label":"B","value":-3}]}]}})
+    );
+    let text = b[2]["text"].as_str().unwrap();
+    assert!(text.contains("[doc](https://example.org)"));
+    assert!(!text.contains("](javascript") && !text.contains("@here") && !text.contains('<'));
+    assert_eq!(b[3]["type"], "data_visualization");
+    assert!(b[4]["text"].as_str().unwrap().contains("| B | -3 |"));
+    assert!(!parts[0].text.contains("categories"));
+    assert!(parts[0].sections.join("").contains("Sales"));
+}
+#[test]
+fn invalid_charts_keep_the_data() {
+    for (chart, expected) in [
+        (
+            r#"{"type":"pie","title":"Count","segments":[{"label":"x","value":0}]}"#,
+            "| x | 0 |",
+        ),
+        (
+            r#"{"type":"bar","title":"Count","categories":["day"],"series":[{"name":"n","values":[1,99]}]}"#,
+            "99",
+        ),
+        (
+            r#"{"type":"area","title":"Count","categories":["day"],"series":[{"name":"n","values":[1]},{"name":"n","values":[2]}]}"#,
+            "| day | 1 | 2 |",
+        ),
+        ("not json", "not json"),
+    ] {
+        let parts = rich_messages(&format!("```chart\n{chart}\n```"), "https://run", true);
+        assert!(
+            parts[0].blocks[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(expected)
+        );
+    }
+    let parts = rich_messages(
+        "```chart\n{\"type\":\"pie\",\"title\":\"Count\",\"segments\":[{\"label\":\"x\",\"value\":2}]}\n```",
+        "",
+        true,
+    );
+    assert_eq!(parts[0].blocks[0]["chart"]["segments"][0]["value"], 2);
+}
+#[test]
+fn tables_repeat_headers_and_code_is_balanced() {
+    let header = "| Name | Value |\n| --- | --- |";
+    let row = "| long item | 123 |\n";
+    let parts = rich_messages(
+        &format!("{header}\n{}", row.repeat(1400)),
+        "https://run",
+        true,
+    );
+    let mut rows = 0;
+    for part in parts {
+        let text = part.blocks[0]["text"].as_str().unwrap();
+        assert!(text.starts_with(header));
+        assert!(text.trim_end().ends_with("123 |"));
+        rows += text.matches("long item").count();
+        // Slack markdown: “The cumulative limit for all markdown blocks in a single payload is 12,000 characters.”
+        assert!(text.chars().count() <= 12000);
+        assert!(part.sections.iter().all(|s| s.chars().count() <= 3000));
+    }
+    assert_eq!(rows, 1400);
+    let parts = rich_messages(
+        &format!("```rust\n{}\n```", "🦀".repeat(70000)),
+        "https://run",
+        true,
+    );
+    assert_eq!(parts.len(), 5);
+    for part in &parts {
+        let s = part.blocks[0]["text"].as_str().unwrap();
+        assert_eq!(s.matches("```").count(), 2);
+        assert!(s.chars().count() <= 12000);
+    }
+    assert!(
+        parts[4].blocks[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("[Open run](https://run)")
+    );
+}
+
+#[test]
+fn chart_limits_and_collisions_fall_back_without_losing_values() {
+    let base = json!({"type":"area","title":"Data","categories":["A"],"series":[{"name":"Done","values":[42]}]});
+    for (key, value) in [
+        ("categories", json!(["A", "B"])),
+        ("title", json!("é".repeat(51))),
+        ("x_label", json!("x".repeat(51))),
+        (
+            "series",
+            json!([{"name":"a@example.com","values":[1]},{"name":"b@example.com","values":[42]}]),
+        ),
+        ("categories", json!(["A".repeat(21)])),
+        (
+            "series",
+            json!(
+                (0..13)
+                    .map(|i| json!({"name":i.to_string(),"values":[42]}))
+                    .collect::<Vec<_>>()
+            ),
+        ),
+    ] {
+        let mut chart = base.clone();
+        chart[key] = value;
+        let parts = rich_messages(&format!("```chart\n{chart}\n```"), "https://run", true);
+        let table = parts[0].blocks[0]["text"].as_str().unwrap();
+        assert!(table.contains("42") && !table.contains("example.com"));
+    }
+}
+
+#[test]
+fn markdown_tables_without_outer_pipes_and_section_fallbacks_keep_headers() {
+    let header = "Name | Value\n--- | ---";
+    let parts = rich_messages(
+        &format!("{header}\n{}", "record | 42\n".repeat(1300)),
+        "https://run",
+        true,
+    );
+    assert_eq!(parts.len(), 2);
+    for part in parts {
+        assert!(part.blocks[0]["text"].as_str().unwrap().starts_with(header));
+        for section in part.sections {
+            assert!(section.contains(header));
+            assert!(section.ends_with("42\n```"));
+            assert!(section.chars().count() <= 3000);
+        }
+    }
+}
+
+#[test]
+fn thread_text_keeps_the_redacted_page_and_chart_data() {
+    let chart = r#"```chart
+{"type":"bar","title":"Sales","categories":["test@example.com"],"series":[{"name":"Orders","values":[42]}]}
+```"#;
+    let parts = rich_messages(
+        &format!("{}\n{chart}\nEnd of answer", "é".repeat(11000)),
+        "https://run",
+        true,
+    );
+    assert_eq!(parts.len(), 1);
+    let text = &parts[0].text;
+    assert!(text.contains(r"| \[email removed\] | 42 |"));
+    assert!(text.contains("Orders") && text.ends_with("End of answer"));
+    assert!(!text.contains("example.com") && !text.contains("categories"));
+    // chat.postMessage: “The text field of a message should have no more than 40,000 characters.”
+    assert!(text.chars().count() <= 40000);
+}
+
+#[test]
+fn rich_broadcasts_leave_code_links_and_addresses_copyable() {
+    let source = "Hi @here @channel. @everyone! user@here.test @channel-name @here/pkg [doc](https://example.org/@everyone) https://example.org/?q=@here `@here @channel`\n~~~sh\n@everyone *literal*\n~~~\n```\n@here\n```";
+    let parts = rich_messages(source, "https://run", false);
+    let text = parts[0].blocks[0]["text"].as_str().unwrap();
+    assert!(text.starts_with("Hi @\u{200b}here @\u{200b}channel. @\u{200b}everyone!"));
+    for keep in [
+        "user@here.test",
+        "@channel-name",
+        "@here/pkg",
+        "https://example.org/@everyone",
+        "https://example.org/?q=@here",
+        "`@here @channel`",
+        "@everyone *literal*",
+        "\n@here\n",
+    ] {
+        assert!(text.contains(keep), "{keep}");
+    }
+}
+
+#[test]
+fn untitled_tilde_chart_has_no_empty_heading() {
+    let chart = r#"~~~chart
+{"type":"pie","segments":[{"label":"x","value":8}]}
+~~~"#;
+    let parts = rich_messages(chart, "", false);
+    assert!(parts[0].text.starts_with("| Label | Value |"));
+    assert!(parts[0].text.contains("| x | 8 |"));
+}
+
+#[test]
+fn long_markdown_lines_keep_links_and_entities_whole() {
+    for (source, rendered) in [
+        ("&", "&amp;"),
+        ("<", "&lt;"),
+        (">", "&gt;"),
+        ("https://example.org/a?b&c", "https://example.org/a?b&amp;c"),
+        (
+            "[doc](https://example.org/a?b&c)",
+            "[doc](https://example.org/a?b&amp;c)",
+        ),
+    ] {
+        for gap in 1..rendered.len() {
+            let parts = rich_messages(
+                &format!("{}{source}{}", "🌻".repeat(12000 - gap), "z".repeat(40)),
+                "https://run",
+                false,
+            );
+            assert_eq!(parts.len(), 2);
+            assert!(
+                parts[1].text.starts_with(rendered),
+                "split at {gap} in {rendered}"
+            );
+            assert!(parts.iter().all(|p| p.text.chars().count() <= 12000));
+        }
+    }
+}
+
+// Checked in Slack's Block Kit Builder on 2026-12-29: prose decodes entities,
+// code and charts show them as written.
+#[test]
+fn rich_code_and_charts_show_symbols_as_written() {
+    let text = "a < b && c\n\n> quoted\n\n`x <= 5 & y <> 1` then `<!here>` &lt;\n\n```sql\nWHERE a <= 5 AND b <> 'R&D' -- &lt; <@U0123456>\n```\n\n| A | B |\n| --- | --- |\n| R&D | `x > 1` |\n";
+    let page = &rich_messages(text, "https://example.org", false)[0];
+    let shown = page.blocks[0]["text"].as_str().unwrap();
+    for want in [
+        "a &lt; b &amp;&amp; c",
+        "\n> quoted",
+        "`x <= 5 & y <> 1` then `<\u{200b}!here>` &amp;lt;",
+        "WHERE a <= 5 AND b <> 'R&D' -- &lt; <\u{200b}@U0123456>",
+        "| R&amp;D | `x > 1` |",
+    ] {
+        assert!(shown.contains(want), "{want}: {shown}");
+    }
+    // Text objects need every symbol escaped.
+    let sections = page.sections.join("\n");
+    assert!(sections.contains("WHERE a &lt;= 5 AND b &lt;&gt; 'R&amp;D'"));
+    assert!(!sections.contains("<@") && !page.text.contains("<!here"));
+
+    let chart = "```chart\n{\"title\":\"R&D <1%\",\"type\":\"pie\",\"segments\":[{\"label\":\"Research&Development\",\"value\":3}]}\n```";
+    let page = &rich_messages(chart, "https://example.org", false)[0];
+    assert_eq!(page.blocks[0]["title"], "R&D <1%");
+    assert_eq!(
+        page.blocks[0]["chart"]["segments"][0]["label"],
+        "Research&Development"
+    );
+    assert!(page.text.contains("R&amp;D &lt;1%"));
+}

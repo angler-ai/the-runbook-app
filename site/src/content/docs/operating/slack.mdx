@@ -209,8 +209,9 @@ app and a route that no other runbook has claimed.
 ## Thread replies
 
 Apply migration `0088_slack_replies.sql` before enabling the app. A mention
-or direct message shows Slack's working indicator, or an eyes reaction if
-Slack refuses the indicator. An unmentioned follow-up stays quiet until
+or direct message puts a robot reaction on the thread's main message and
+shows Slack's working indicator. If Slack refuses the indicator, a reply gets
+the reaction itself until the answer is posted. An unmentioned follow-up stays quiet until
 the trigger's `working` expression becomes true. A blank follow-up answer
 posts nothing. An explicit question gets a plain failure message with a
 run link if the run cannot produce an answer.

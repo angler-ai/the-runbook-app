@@ -326,7 +326,7 @@ impl SlackTransport for Capture {
 async fn refusals_are_private_and_textless_mentions_get_guidance() {
     let mut db = database::TestDatabase::create_from_env().await.unwrap();
     let result = AssertUnwindSafe(async {
-        let (config, admin, store, app) = seed(&db).await;
+        let (mut config, admin, store, app) = seed(&db).await;
         for (i, bad) in [
             "is_restricted",
             "is_ultra_restricted",
@@ -341,6 +341,8 @@ async fn refusals_are_private_and_textless_mentions_get_guidance() {
         .into_iter()
         .enumerate()
         {
+            // Each case supplies a different workspace directory.
+            config.slack_access = Default::default();
             let http = Capture {
                 bad,
                 replies: Default::default(),
@@ -528,5 +530,243 @@ async fn unreadable_token_does_not_block_other_apps() {
             Some(SlackAppError::InvalidAuth)
         );
     }).catch_unwind().await;
+    db.finish(result).await;
+}
+
+#[tokio::test]
+#[ignore = "private Postgres"]
+async fn follow_ups_recheck_publication_at_receipt_and_start() {
+    for follows in [true, false] {
+        let mut db = database::TestDatabase::create_from_env().await.unwrap();
+        let check = async {
+            let (config, admin, store, app) = seed(&db).await;
+            let mut worker = worker(&config);
+            let http = Fake { bad: "" };
+            assert!(store.accept(&app, event(1, 1, true)).await.unwrap());
+            assert_eq!(worker.slack_pass_with(&http).await.unwrap().started, 1);
+            let stop = json!({"type":"event_callback","event_id":"EvStop","event":{
+                "type":"agent_session_stopped","thread_ts":"1.1","event_ts":"9.1","user":"U2","channel":"C1"
+            }});
+            for n in 2..=3 {
+                assert!(store.accept(&app, event(n, 1, false)).await.unwrap());
+            }
+            let rb = "rb_00000000000000000000000001".parse().unwrap();
+            let replacement = SPEC
+                .replace("reply: ok", "reply: newer")
+                .replace("follow_ups: true", &format!("follow_ups: {follows}"));
+            store.save_draft(&rb, 1, replacement.clone()).await.unwrap();
+            let id = "rbv_00000000000000000000000002";
+            let prepared = prepare(
+                "timed",
+                &replacement,
+                &Default::default(),
+                id.parse().unwrap(),
+            )
+            .unwrap();
+            publish_draft(&store, &store, &rb, 2, prepared)
+                .await
+                .unwrap();
+            assert!(
+                store
+                    .accept(
+                        &app,
+                        runbook_core::slack_events::parse(&app, &stop).unwrap()
+                    )
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(worker.slack_pass_with(&http).await.unwrap().cancelled, 1);
+            assert_eq!(
+                store.accept(&app, event(4, 1, false)).await.unwrap(),
+                follows
+            );
+            let c = admin.client();
+            c.batch_execute("UPDATE runbook.slack_reply SET done=true; UPDATE runbook.execution SET completed_at_ms=1; UPDATE runbook.slack_message SET not_before=0").await.unwrap();
+            assert_eq!(
+                worker.slack_pass_with(&http).await.unwrap().started,
+                if follows { 1 } else { 0 }
+            );
+            if follows {
+                let row = c.query_one("SELECT s.body FROM runbook.execution_start s JOIN runbook.slack_thread t ON t.active_execution=s.execution_id", &[]).await.unwrap();
+                let start: runbook_core::start::StartRecord =
+                    serde_json::from_str(row.get(0)).unwrap();
+                assert_eq!(start.context.inputs["question"], "private 2\nprivate 3");
+                assert_eq!(start.version_id.as_str(), id);
+                // Delivery extends the 24-hour window only for this version.
+                let followed: String = c
+                    .query_one("SELECT followed_version FROM runbook.slack_thread", &[])
+                    .await
+                    .unwrap()
+                    .get(0);
+                assert_eq!(followed, id);
+            }
+            // A followed version outside this runbook cannot grant access.
+            c.batch_execute(
+                "UPDATE runbook.slack_thread SET followed_version='rbv_00000000000000000000000009'",
+            )
+            .await
+            .unwrap();
+            assert!(!store.accept(&app, event(5, 1, false)).await.unwrap());
+        };
+        let result = AssertUnwindSafe(check).catch_unwind().await;
+        db.finish(result).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "private Postgres"]
+async fn work_objects_recheck_access_and_expose_only_run_metadata() {
+    use runbook_server::slack_cards::present;
+    struct Cards(
+        &'static str,
+        std::cell::RefCell<Vec<(String, Value)>>,
+        std::cell::Cell<usize>,
+    );
+    impl SlackTransport for Cards {
+        async fn post_slack(&self, _: &str, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        async fn slack_api(
+            &self,
+            t: &str,
+            m: &str,
+            q: &[(&str, &str)],
+            v: Option<&Value>,
+        ) -> Result<Value, String> {
+            if matches!(m, "chat.unfurl" | "entity.presentDetails") {
+                self.1
+                    .borrow_mut()
+                    .push((m.to_string(), v.unwrap().clone()));
+                return Ok(json!({}));
+            }
+            if matches!(m, "users.list" | "conversations.members") {
+                self.2.set(self.2.get() + 1);
+            }
+            let mut result = Fake { bad: self.0 }.slack_api(t, m, q, v).await?;
+            if m == "conversations.info" {
+                result["channel"]["is_member"] = json!(self.0 != "absent");
+            }
+            Ok(result)
+        }
+    }
+    let mut db = database::TestDatabase::create_from_env().await.unwrap();
+    let check = async {
+        let (config, admin, store, app) = seed(&db).await;
+        store.accept(&app, event(1, 1, true)).await.unwrap();
+        assert_eq!(
+            worker(&config)
+                .slack_pass_with(&Fake { bad: "" })
+                .await
+                .unwrap()
+                .started,
+            1
+        );
+        let id = admin
+            .client()
+            .query_one("SELECT active_execution FROM runbook.slack_thread", &[])
+            .await
+            .unwrap()
+            .get::<_, String>(0);
+        let origin = "https://instance.example";
+        let url = format!("{origin}/x/{id}");
+        let link = json!({"type":"link_shared","channel":"C1","message_ts":"1.1","user":"U2","links":[{"url":url}]});
+        let panel = json!({"type":"entity_details_requested","channel":"C1","user":"U2","entity_url":url,"external_ref":{"id":id},"trigger_id":"open"});
+        let http = Cards("", Default::default(), Default::default());
+        let cache = &config.slack_access;
+        for e in [&link, &panel] {
+            present(cache, &store, &http, &app, "token", origin, e).await;
+            for denied in [
+                "absent",
+                "shared",
+                "is_restricted",
+                "guest_member",
+                "wrong_team",
+                "lookup",
+            ] {
+                let bad = Cards(denied, Default::default(), Default::default());
+                let cold = Default::default();
+                let cache = if matches!(denied, "absent" | "shared") {
+                    cache
+                } else {
+                    &cold
+                };
+                present(cache, &store, &bad, &app, "token", origin, e).await;
+                assert!(bad.1.borrow().is_empty());
+            }
+        }
+        // Both events reused the lists already checked by the start pass.
+        assert_eq!(http.2.get(), 0);
+        let other = store.scoped(TenantScope {
+            org_id: "org_00000000000000000000000002".parse().unwrap(),
+            ..scope()
+        });
+        present(cache, &other, &http, &app, "token", origin, &panel).await;
+        let mut composer = link.clone();
+        composer["source"] = json!("composer");
+        present(cache, &store, &http, &app, "token", origin, &composer).await;
+        present(
+            cache,
+            &store,
+            &http,
+            &app,
+            "token",
+            "https://wrong.example",
+            &link,
+        )
+        .await;
+        let mut forged = panel.clone();
+        forged["external_ref"]["id"] = json!("other");
+        present(cache, &store, &http, &app, "token", origin, &forged).await;
+        let mut missing = link.clone();
+        missing["links"][0]["url"] = json!(format!("{origin}/x/exe_00000000000000000000000001"));
+        present(cache, &store, &http, &app, "token", origin, &missing).await;
+        // Publications made before the trigger index existed still have source.
+        admin
+            .client()
+            .batch_execute("UPDATE runbook.runbook_version SET trigger_index=NULL")
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .slack_run_card(&app.id, &id.parse().unwrap())
+                .await
+                .unwrap()
+                .unwrap()
+                .runbook,
+            "Timed"
+        );
+        admin
+            .client()
+            .batch_execute("UPDATE runbook.slack_app SET projects=ARRAY[]::text[]")
+            .await
+            .unwrap();
+        present(cache, &store, &http, &app, "token", origin, &panel).await;
+        let calls = http.1.borrow();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "chat.unfurl");
+        let card = &calls[0].1["metadata"]["entities"][0];
+        assert_eq!(card["app_unfurl_url"], url);
+        assert_eq!(card["entity_type"], "slack#/entities/item");
+        assert_eq!(card["external_ref"]["id"], id);
+        let payload = &card["entity_payload"];
+        assert_eq!(payload["attributes"]["title"]["text"], "Timed");
+        assert!(payload.get("fields").is_none());
+        let fields = payload["custom_fields"].as_array().unwrap();
+        assert_eq!(fields.len(), 4);
+        assert_eq!(fields[1]["value"], "API");
+        assert!(!calls[0].1.to_string().contains("Slack request"));
+        assert!(!calls[0].1.to_string().contains("private"));
+        // Slack flexpane metadata: “the entities array is removed” and
+        // “the app_unfurl_url parameter is not included”.
+        assert_eq!(calls[1].0, "entity.presentDetails");
+        assert_eq!(calls[1].1["trigger_id"], "open");
+        let details = &calls[1].1["metadata"];
+        assert!(details.get("app_unfurl_url").is_none());
+        assert_eq!(
+            details["entity_payload"]["attributes"],
+            payload["attributes"]
+        );
+    };
+    let result = AssertUnwindSafe(check).catch_unwind().await;
     db.finish(result).await;
 }

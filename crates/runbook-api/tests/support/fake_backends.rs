@@ -64,6 +64,7 @@ pub struct Fake {
 
 #[derive(Default)]
 pub struct FakeSlack {
+    pub cards: usize,
     pub events: std::collections::BTreeSet<(String, String)>,
     pub saved: Vec<(SlackAppRecord, SealedSecret, SealedSecret)>,
     pub used_by: Vec<(ProjectId, String)>,
@@ -509,6 +510,9 @@ impl Backends for Fake {
             .iter()
             .find(|x| x.0.id == id)
             .map(|x| x.0.org_id.clone()))
+    }
+    fn slack_card(&self, _: &SlackAppRecord, _: String, _: &Value) {
+        self.slack.borrow_mut().cards += 1;
     }
     fn slack_apps(&self, org: &OrganizationId) -> Self::SlackApps {
         FakeAppStore(org.clone(), self.slack.clone())

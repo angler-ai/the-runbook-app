@@ -259,7 +259,7 @@ export async function runNativeAgent(options: NativeLoop): Promise<NativeResult>
         ...(archiveComplete && { contextManagement }),
         ...(taskBudget && { taskBudget: { type: 'tokens', total: taskTotal } }),
       } : {};
-      const request: LanguageModelV4CallOptions = {
+      let request: LanguageModelV4CallOptions = {
         prompt: anthropic ? cachedPrompt(messages) : [...messages],
         tools: gemini && endgame ? finishDefinitions : specs,
         ...(gemini && endgame && { toolChoice: { type: 'required' as const } }),
@@ -269,6 +269,7 @@ export async function runNativeAgent(options: NativeLoop): Promise<NativeResult>
         } } : Object.keys(providerOptions).length ? { anthropic: providerOptions } : undefined,
       };
       let turnResult: Awaited<ReturnType<typeof nativeTurn>> | undefined;
+      let retriedFinalSchema = false;
       for (let attempted = 0; attempted < 3; ) {
         let usedAttempts = 1;
         try {
@@ -278,6 +279,21 @@ export async function runNativeAgent(options: NativeLoop): Promise<NativeResult>
           turnResult = await nativeTurn(model, call, signal, limits.stallMs, idle.touch,
             (count) => { usedAttempts = Math.min(3 - attempted, Math.max(usedAttempts, count)); }, progress.post,
             options.modelOptions?.thinking?.display === 'updates' ? progress.post : undefined);
+          // Never execute even apparently complete calls from a rejected turn.
+          if (turnResult.finish.finishReason.raw === 'schema_enforcement_failed') {
+            const { finish, served } = turnResult;
+            await options.record?.('model', { finish: finish.finishReason.raw, usage: finish.usage, served });
+            const spent = finish.usage.outputTokens.total ?? 0;
+            used += spent;
+            attempted += usedAttempts;
+            // The final turn has its own allowance, even after max_tokens.
+            const left = endgame ? request.maxOutputTokens! - spent : limits.maxTokens - used;
+            if (attempted >= 3 || left <= 0 || retriedFinalSchema) return failed(endgame ?? 'schema_enforcement_failed');
+            retriedFinalSchema = Boolean(endgame);
+            request = { ...request, maxOutputTokens: Math.min(request.maxOutputTokens!, left) };
+            turnResult = undefined;
+            continue;
+          }
           break;
         } catch (error) {
           hardSignal.throwIfAborted();

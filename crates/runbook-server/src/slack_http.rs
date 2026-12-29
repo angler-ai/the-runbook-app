@@ -52,6 +52,7 @@ impl runbook_core::slack::SlackTransport for SlackHttp {
         body: Option<&serde_json::Value>,
     ) -> Result<serde_json::Value, String> {
         let url = format!("https://slack.com/api/{method}");
+        let work_object = matches!(method, "chat.unfurl" | "entity.presentDetails");
         let method_is_auth_test = method == "auth.test";
         let token = token.to_owned();
         let query: Vec<(String, String)> = query
@@ -70,6 +71,16 @@ impl runbook_core::slack::SlackTransport for SlackHttp {
                 request = request.query(k, v);
             }
             let reply = match &body {
+                Some(body) if work_object => {
+                    let metadata = body["metadata"].to_string();
+                    let mut fields = vec![("metadata", metadata.as_str())];
+                    for key in ["trigger_id", "channel", "ts"] {
+                        if let Some(value) = body[key].as_str() {
+                            fields.push((key, value));
+                        }
+                    }
+                    request.send_form(&fields)
+                }
                 Some(body) => request
                     .set("content-type", "application/json; charset=utf-8")
                     .send_string(&body.to_string()),
