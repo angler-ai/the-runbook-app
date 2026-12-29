@@ -45,6 +45,13 @@ def merge(amd, arm, destination):
     seen = set()
     manifests = []
     with tarfile.open(destination, "w") as out:
+        # Without these entries skopeo creates the directories itself and
+        # chowns them to root, which fails when it doesn't run as root.
+        for name in ("blobs", "blobs/sha256"):
+            member = tarfile.TarInfo(name)
+            member.type = tarfile.DIRTYPE
+            member.mode = 0o755
+            out.addfile(member)
         for arch, path in [("amd64", amd), ("arm64", arm)]:
             with tarfile.open(path, "r:") as source:
                 annotations, native = native_index(source, arch)

@@ -8,9 +8,12 @@ editUrl: false
 
 Changes an operator should read before upgrading, newest first.
 
-## 0.7.1
+## 0.7.2
 
-Released 2026-12-28.
+Released 2026-12-29.
+
+Replaces 0.7.1, which was tagged but never published: its images failed to
+upload.
 
 Keeps agents running when a sandbox drops its connection, starts agents
 faster and shows every run of a function. If you run agents on 0.7.0,
@@ -79,7 +82,7 @@ upgrade soon. GKE users must also apply the updated Terraform module.
   Use `--include-archived` or `include_archived: true` to include them.
   The HTTP catalog still includes archived runbooks.
 
-### Upgrading to 0.7.1
+### Upgrading to 0.7.2
 
 - Migration 0091 adds indexes and nullable function metadata. It indexes
   every stored run and new runs wait while it does. Expect about a second

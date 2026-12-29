@@ -205,6 +205,9 @@ jobs:
           for kind in image runner sandbox function-{python312,python313,node24,node26}; do
             python3 scripts/release/merge-oci.py "$RUNNER_TEMP/native/native-amd64/$kind.tar" \
               "$RUNNER_TEMP/native/native-arm64/$kind.tar" "$RUNNER_TEMP/$kind.tar"
+            # Publishing unpacks each archive as a non-root user. Do it here
+            # first, before anyone approves the release.
+            skopeo inspect --raw "oci-archive:$RUNNER_TEMP/$kind.tar" >/dev/null
           done
       - name: The image digest
         id: image

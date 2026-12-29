@@ -181,6 +181,14 @@ test('notes list the schema, new migrations per store, contract migrations and c
     assert.match(text, /## Changes since v0\.1\.0\n\n- add a note column\n/);
     assert.ok(!text.includes('first release\n'), 'only changes since the previous tag');
     assert.deepEqual(schema(root), { postgres: 2 });
+
+    // v0.7.1 was tagged but never published.
+    put(root, 'docs/release-notes.md', '# Release notes\n\n## 0.7.2\n\n- fixed\n');
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'prepare 0.7.2');
+    git(root, 'tag', 'v0.7.1');
+    git(root, 'tag', 'v0.7.2');
+    assert.match(notes('v0.7.2', { root }), /## Changes since v0\.2\.0\n\n- prepare 0\.7\.2/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
