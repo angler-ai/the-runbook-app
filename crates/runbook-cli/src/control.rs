@@ -167,7 +167,7 @@ fn children(mut cmd: Command, prefix: &str) -> Command {
 fn confirm(r: &Route) -> bool {
     matches!(
         r.command,
-        "project clear-vars" | "runbook detach" | "sync cancel-proposal"
+        "org assistant delete" | "project clear-vars" | "runbook detach" | "sync cancel-proposal"
     )
 }
 fn parse(prefix: &str, mut m: &ArgMatches) -> Result<Control, clap::Error> {
@@ -306,8 +306,10 @@ impl Control {
                 }
                 api_failed_json(e, self.json)
             })?;
-        if route.command == "sync proposal"
-            && let Some(tag) = reply.etag
+        if matches!(
+            route.command,
+            "sync proposal" | "org assistant settings" | "org assistant update"
+        ) && let Some(tag) = reply.etag
         {
             reply.body["etag"] = json!(tag);
         }

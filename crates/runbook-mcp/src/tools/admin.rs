@@ -248,9 +248,9 @@ pub(super) fn definitions() -> Vec<Value> {
         ),
         tool(
             "get_skill",
-            "Read one skill version by its hash: description, files and usages. Needs skills:read. Uploading a skill is done with the CLI from a folder.",
+            "Read one skill version by its hash: description, files and usages. Needs skills:read. Set files to true to include base64 file contents for editing with push_skill.",
             true,
-            json!({"project": project(), "hash": pattern(NAME, "Skill version hash from list_skills")}),
+            json!({"project": project(), "hash": pattern(NAME, "Skill version hash from list_skills"), "files":{"type":"boolean"}}),
             &["project", "hash"],
         ),
         // Functions use the same project-scoped library as the CLI.
@@ -783,12 +783,11 @@ pub(super) async fn call<B: AsyncBackend + ?Sized>(
         "get_skill" => {
             let project = segment("project", "project")?;
             let hash = segment("skill hash", "hash")?;
-            let view = b
-                .call(HttpCall::get(format!(
-                    "/v1/projects/{project}/skills/{hash}"
-                )))
-                .await?
-                .body;
+            let mut request = HttpCall::get(format!("/v1/projects/{project}/skills/{hash}"));
+            if a.value("files") == true {
+                request = request.query("files", "true");
+            }
+            let view = b.call(request).await?.body;
             Outcome::new(
                 json!({"name": view["name"], "hash": view["hash"], "latest": view["latest"]}),
             )
@@ -815,6 +814,18 @@ pub(super) async fn call<B: AsyncBackend + ?Sized>(
                         request = request.if_match(etag);
                     }
                     let body = b.call(request).await?.body;
+                    // Uploads deduplicate by source digest. If the caller
+                    // changed only the path, the old version is returned.
+                    let path = a.str("path");
+                    if let Some(reference) = body["entry"].get("reference")
+                        && reference != path.strip_prefix("./").unwrap_or(path)
+                    {
+                        return Err(BackendError::problem(
+                            409,
+                            "function.path_unchanged",
+                            "The library kept the existing version because the source is unchanged. The path was not renamed.",
+                        ));
+                    }
                     Outcome::new(json!({"version": body["entry"]["version"]})).data(body)
                 }
                 "get_function" | "list_function_versions" => {

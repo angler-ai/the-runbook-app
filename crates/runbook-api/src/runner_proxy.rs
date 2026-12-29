@@ -271,6 +271,9 @@ async fn proxy_request<B: Backends>(
         let (install, target) = parse(&r.path).ok_or((404, "resource.not_found"))?;
         (install, format!("/{target}"))
     };
+    if runner_path.starts_with("/runner/v1/assistant/") {
+        return Err((404, "runner.route_unknown"));
+    }
     let install: RunnerInstallId = install.parse().map_err(|_| (404, "resource.not_found"))?;
     let envelope: ProxyEnvelope = if let Some((_, intent)) = group {
         ProxyEnvelope {
@@ -616,10 +619,7 @@ async fn proxy_request<B: Backends>(
         )
         .await;
     }
-    let keys = backends.signing_keys().await.map_err(|e| (503, e.code()))?;
-    let assertion = keys
-        .sign(KeyPurpose::UserAssertion, USER_TYP, &claims)
-        .map_err(|_| (503, "signing.unavailable"))?;
+    let assertion = sign_user(backends, &claims).await?;
     let mut headers = vec![
         ("accept".to_owned(), "application/json".to_owned()),
         (ASSERTION_HEADER.to_owned(), assertion),
@@ -666,6 +666,18 @@ async fn proxy_request<B: Backends>(
         return Ok(review::browser(backends, r, &route.path));
     }
     response_with_tag(answer, route, &r.request_id, enabled && r.method == "GET")
+}
+
+pub async fn sign_user<B: Backends>(
+    backends: &B,
+    claims: &UserAssertionClaims,
+) -> Result<String, (u16, &'static str)> {
+    backends
+        .signing_keys()
+        .await
+        .map_err(|e| (503, e.code()))?
+        .sign(KeyPurpose::UserAssertion, USER_TYP, claims)
+        .map_err(|_| (503, "signing.unavailable"))
 }
 
 fn response_with_tag(

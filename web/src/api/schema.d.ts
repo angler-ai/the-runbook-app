@@ -1029,6 +1029,128 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/orgs/{org}/assistant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read settings. Members see only enabled and model. */
+        get: operations["get_v1_orgs_org_assistant"];
+        /** @description Update settings as an administrator with recent MFA. */
+        put: operations["put_v1_orgs_org_assistant"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/assistant/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List your private conversations. */
+        get: operations["get_v1_orgs_org_assistant_conversations"];
+        put?: never;
+        /** @description Start a private conversation. */
+        post: operations["post_v1_orgs_org_assistant_conversations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/assistant/conversations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read your conversation. */
+        get: operations["get_v1_orgs_org_assistant_conversations_id"];
+        put?: never;
+        post?: never;
+        /** @description Delete your conversation and actions. */
+        delete: operations["delete_v1_orgs_org_assistant_conversations_id"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/assistant/conversations/{id}/actions/{action_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Confirm or dismiss the saved proposal in a browser session. */
+        post: operations["post_v1_orgs_org_assistant_conversations_id_actions_action_id"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/assistant/conversations/{id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Send a message in a browser session. */
+        post: operations["post_v1_orgs_org_assistant_conversations_id_messages"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/assistant/conversations/{id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Stop the running turn. */
+        post: operations["post_v1_orgs_org_assistant_conversations_id_stop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/assistant/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read own usage or, for administrators, organization usage by person. Dates are inclusive UTC. */
+        get: operations["get_v1_orgs_org_assistant_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/orgs/{org}/audit": {
         parameters: {
             query?: never;
@@ -4321,6 +4443,8 @@ export interface components {
         AnalyticsItem: {
             /** Format: double */
             approval_wait_p50_ms?: number | null;
+            /** Format: double */
+            assistant_usd?: number;
             /** Format: uint64 */
             attempts?: number | null;
             /** Format: uint64 */
@@ -4367,6 +4491,8 @@ export interface components {
         AnalyticsPeriod: {
             /** Format: double */
             approval_wait_p50_ms?: number | null;
+            /** Format: double */
+            assistant_usd?: number;
             /** Format: uint64 */
             cached_tokens: number;
             /** Format: uint64 */
@@ -4401,6 +4527,8 @@ export interface components {
             untied_usd: number;
         };
         AnalyticsPoint: {
+            /** Format: double */
+            assistant_usd?: number;
             /** Format: uint64 */
             cancelled: number;
             /** Format: double */
@@ -4593,6 +4721,253 @@ export interface components {
             stale: boolean;
             status: components["schemas"]["ExecutionStatus"];
             title: string;
+        };
+        AssistantAction: {
+            destructive: boolean;
+            diff?: components["schemas"]["AssistantDiff"];
+            fields: components["schemas"]["AssistantField"][];
+            href?: string;
+            id: string;
+            project_id?: string;
+            result?: components["schemas"]["AssistantResult"];
+            status: components["schemas"]["AssistantStatus"];
+            summary: string;
+            title: string;
+            tool: string;
+        };
+        /** @enum {string} */
+        AssistantApproval: "step" | "publish" | "runner" | "git";
+        AssistantBlock: {
+            text: string;
+            /** @constant */
+            type: "text";
+        } | {
+            id: string;
+            name: string;
+            status: components["schemas"]["AssistantToolStatus"];
+            title: string;
+            /** @constant */
+            type: "tool";
+        } | {
+            action: components["schemas"]["AssistantAction"];
+            /** @constant */
+            type: "action";
+        } | {
+            card: components["schemas"]["AssistantCard"];
+            /** @constant */
+            type: "card";
+        };
+        AssistantCard: {
+            approval: components["schemas"]["AssistantApproval"];
+            execution_id?: string | null;
+            href: string;
+            id: string;
+            /** @constant */
+            kind: "approval";
+            project_id?: string | null;
+            runner_id?: string | null;
+        } | {
+            execution_id: string;
+            href: string;
+            /** @constant */
+            kind: "run";
+        } | {
+            draft?: string | null;
+            /** @description The same graph projection as the MCP Apps runbook resource. */
+            graph?: {
+                [key: string]: unknown;
+            };
+            href: string;
+            /** @constant */
+            kind: "runbook";
+            runbook_id: string;
+            /** Format: uint64 */
+            version?: number | null;
+        };
+        /** @enum {string} */
+        AssistantChoice: "confirm" | "dismiss";
+        AssistantContext: {
+            execution_id?: string;
+            path: string;
+            project_id?: string;
+            runbook_id?: string;
+            step_run_id?: string;
+            subject?: components["schemas"]["AssistantSubject"];
+        };
+        AssistantConversation: {
+            /**
+             * Format: double
+             * @description Latest input and output tokens divided by the known model context window.
+             */
+            context_fraction?: number;
+            created_at: string;
+            id: string;
+            messages: components["schemas"]["AssistantMessage"][];
+            title: string;
+            updated_at: string;
+        };
+        AssistantConversations: {
+            items: components["schemas"]["AssistantSummary"][];
+        };
+        AssistantDecision: {
+            decision: components["schemas"]["AssistantChoice"];
+        };
+        AssistantDiff: {
+            after: string;
+            before: string;
+            language: string;
+        };
+        /** @enum {string} */
+        AssistantEffort: "low" | "medium" | "high";
+        AssistantEvent: {
+            data: {
+                delta: string;
+            };
+            /** @constant */
+            event: "text";
+        } | {
+            data: {
+                id: string;
+                name: string;
+                status: components["schemas"]["AssistantToolStatus"];
+                title: string;
+            };
+            /** @constant */
+            event: "tool";
+        } | {
+            data: components["schemas"]["AssistantAction"];
+            /** @constant */
+            event: "action";
+        } | {
+            data: components["schemas"]["AssistantCard"];
+            /** @constant */
+            event: "card";
+        } | {
+            data: {
+                model?: string;
+                /** Format: double */
+                turn_usd: number;
+            };
+            /** @constant */
+            event: "cost";
+        } | {
+            data: {
+                code: string;
+                message: string;
+            };
+            /** @constant */
+            event: "error";
+        } | {
+            data: {
+                reason: components["schemas"]["AssistantReason"];
+            };
+            /** @constant */
+            event: "end";
+        };
+        AssistantField: {
+            label: string;
+            value: string;
+        };
+        AssistantInput: {
+            context: components["schemas"]["AssistantContext"];
+            text: string;
+        };
+        AssistantMessage: {
+            blocks: components["schemas"]["AssistantBlock"][];
+            /** Format: double */
+            cost_usd?: number;
+            id: string;
+            model?: string;
+            role: components["schemas"]["AssistantRole"];
+            subject?: components["schemas"]["AssistantMessageSubject"];
+            termination?: components["schemas"]["AssistantTermination"];
+        };
+        AssistantMessageSubject: {
+            id: string;
+            /** @enum {string} */
+            kind: "runbook" | "function" | "skill";
+            name: string;
+            project_id?: string;
+            runner_id?: never;
+        } | {
+            id: string;
+            /** @constant */
+            kind: "agent";
+            name: string;
+            project_id?: string;
+            /** @description Installation ID. Required for an agent and absent for other subjects. */
+            runner_id: string;
+        };
+        /** @enum {string} */
+        AssistantReason: "complete" | "waiting" | "stopped" | "limit" | "error";
+        AssistantResult: {
+            href?: string;
+            text: string;
+        };
+        /** @enum {string} */
+        AssistantRole: "user" | "assistant";
+        AssistantSettings: {
+            /** @description Effective effort reported by the runner when the profile was checked. */
+            readonly effort?: components["schemas"]["AssistantEffort"];
+            enabled: boolean;
+            instructions: string;
+            /** Format: double */
+            org_day_usd: number;
+            /** Format: double */
+            org_month_usd: number;
+            profile_id: string;
+            runner_group_id: string;
+            runner_id: string;
+            /** Format: double */
+            user_day_usd: number;
+        };
+        AssistantSettingsView: components["schemas"]["AssistantSettings"] | {
+            enabled: boolean;
+            model: string | null;
+        };
+        /** @enum {string} */
+        AssistantStatus: "pending" | "running" | "succeeded" | "failed" | "dismissed" | "expired";
+        AssistantSubject: {
+            id: string;
+            /** @enum {string} */
+            kind: "runbook" | "function" | "skill";
+            project_id?: string;
+            runner_id?: never;
+        } | {
+            id: string;
+            /** @constant */
+            kind: "agent";
+            project_id?: string;
+            /** @description Installation ID. Required for an agent and absent for other subjects. */
+            runner_id: string;
+        };
+        /** @enum {string} */
+        AssistantSubjectKind: "runbook" | "function" | "skill" | "agent";
+        AssistantSummary: {
+            created_at: string;
+            id: string;
+            title: string;
+            updated_at: string;
+        };
+        /** @enum {string} */
+        AssistantTermination: "stopped" | "failed" | "output_limit";
+        /** @enum {string} */
+        AssistantToolStatus: "running" | "done" | "failed";
+        AssistantUsage: {
+            /** Format: int64 */
+            calls: number;
+            /** Format: double */
+            cost_usd: number;
+            from: string;
+            to: string;
+            users: components["schemas"]["AssistantUserUsage"][];
+        };
+        AssistantUserUsage: {
+            /** Format: int64 */
+            calls: number;
+            /** Format: double */
+            cost_usd: number;
+            user_id: string;
         };
         /** @enum {string} */
         AttemptOutcome: "delivered" | "retry" | "failed";
@@ -14261,6 +14636,877 @@ export interface operations {
                 };
             };
             /** @description Analytics unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_orgs_org_assistant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read settings. Members see only enabled and model. */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantSettingsView"];
+                };
+            };
+            /** @description Sign in required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Busy or profile changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Settings changed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_v1_orgs_org_assistant: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistantSettings"];
+            };
+        };
+        responses: {
+            /** @description Update settings as an administrator with recent MFA. */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantSettings"];
+                };
+            };
+            /** @description Sign in required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Busy or profile changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Settings changed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_orgs_org_assistant_conversations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description List your private conversations. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantConversations"];
+                };
+            };
+            /** @description Sign in required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Busy or profile changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Settings changed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_v1_orgs_org_assistant_conversations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Start a private conversation. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantConversation"];
+                };
+            };
+            /** @description Sign in required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Busy or profile changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Settings changed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_orgs_org_assistant_conversations_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read your conversation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantConversation"];
+                };
+            };
+            /** @description Sign in required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Busy or profile changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Settings changed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_v1_orgs_org_assistant_conversations_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delete your conversation and actions. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sign in required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Busy or profile changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Settings changed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_v1_orgs_org_assistant_conversations_id_actions_action_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistantDecision"];
+            };
+        };
+        responses: {
+            /** @description Confirm or dismiss the saved proposal in a browser session. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Sign in required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Busy or profile changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Settings changed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_v1_orgs_org_assistant_conversations_id_messages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistantInput"];
+            };
+        };
+        responses: {
+            /** @description Send a message in a browser session. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Sign in required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Busy or profile changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Settings changed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_v1_orgs_org_assistant_conversations_id_stop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stop the running turn. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sign in required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Busy or profile changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Settings changed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_v1_orgs_org_assistant_usage: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read own usage or, for administrators, organization usage by person. Dates are inclusive UTC. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantUsage"];
+                };
+            };
+            /** @description Sign in required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Busy or profile changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Settings changed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -23959,6 +25205,8 @@ export interface operations {
             query?: never;
             header: {
                 "Idempotency-Key": string;
+                /** @description Optional expected head for the skill name in SKILL.md. Supply a quoted skill- followed by the current hash, or a quoted skill-new when creating a name. A stale head returns 412 skill.head_changed. */
+                "If-Match"?: string;
             };
             path: {
                 p: string;

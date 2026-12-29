@@ -4,7 +4,7 @@ import { useMyProjectRole } from '../execution/hooks';
 import { projectAllowed } from '../runner/presentation';
 import { RunnerLink } from '../runner/roots';
 import { selectClasses } from '../runner/runnerForms';
-import { DataTable, useTablePreference } from '../../ui/lists/DataTable';
+import { DataTable, useTablePreference, type DataTableProps } from '../../ui/lists/DataTable';
 import type { ReactNode } from 'react';
 import {
   proposalShown,
@@ -71,7 +71,25 @@ function proposalResource(item: Proposal) {
   return undefined;
 }
 
+// A conversation shows one review without the list filters or table chrome.
+function ProposalTable({ single, ...props }: DataTableProps & { single?: boolean }) {
+  if (!single) return <DataTable {...props} />;
+  const row = props.rows[0];
+  if (!row) return null;
+  const [title, status, , review] = row.cells;
+  return (
+    <div className="grid min-w-0 gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {title}
+        {status}
+      </div>
+      {review}
+    </div>
+  );
+}
+
 export function ProposalList({
+  single,
   status,
   items,
   canDecide,
@@ -83,6 +101,7 @@ export function ProposalList({
   pendingOnly,
   loading,
 }: {
+  single?: boolean;
   items: Proposal[];
   status?: RunnerStatus;
   canDecide: boolean;
@@ -110,7 +129,8 @@ export function ProposalList({
   );
   return (
     <div className="grid min-w-0 gap-3">
-      <DataTable
+      <ProposalTable
+        single={single}
         label="Proposals"
         columns={['Proposal', 'Status', 'Proposed by', 'Review']}
         loading={loading}
@@ -142,7 +162,7 @@ export function ProposalList({
           />
         }
         rows={items
-          .filter((item) => !proposalStatus || item.status === proposalStatus)
+          .filter((item) => single || !proposalStatus || item.status === proposalStatus)
           .map((item) => {
             const projectCredential = item.kind === 'credential.change' && Boolean(item.project_id);
             const unrestricted = projectCredential && item.diff.operation !== 'revoke';
@@ -191,6 +211,7 @@ export function ProposalList({
                 item.kind === 'config.v1' ? (
                   status && (
                     <ConfigReview
+                      inline={single}
                       status={status}
                       item={item}
                       proposer={proposer}
@@ -198,7 +219,7 @@ export function ProposalList({
                     />
                   )
                 ) : (
-                  <details className="min-w-40">
+                  <details open={single} className="min-w-40">
                     <summary className="cursor-pointer text-accent">
                       Review {title.toLowerCase()}
                     </summary>
@@ -338,6 +359,7 @@ export function PendingProposals({ status, project }: { status: RunnerStatus; pr
   ) : null;
 }
 export function Proposals({
+  proposalId,
   status,
   canDecide,
   canReviewProjectCredentials = false,
@@ -347,6 +369,7 @@ export function Proposals({
   status: RunnerStatus;
   canDecide: boolean;
   canReviewProjectCredentials?: boolean;
+  proposalId?: string;
   allProjects?: boolean;
   pendingOnly?: boolean;
 }) {
@@ -355,7 +378,13 @@ export function Proposals({
   const mutation = useRunnerMutation(status);
   const { root, roots, admin } = useRunnerRoot();
   const scope = useProjectTableScope(allProjects);
-  const projectId = scope.project?.id;
+  const selected = proposalId
+    ? query.data?.items.find((item) => item.id === proposalId)
+    : undefined;
+  const projectId = proposalId
+    ? (selected?.project_id ??
+      (typeof selected?.diff.project_id === 'string' ? selected.diff.project_id : undefined))
+    : scope.project?.id;
   // Project admins could review their project's proposals on the former embedded list.
   const me = useMe();
   const role = useMyProjectRole(!canDecide ? projectId : undefined, me.data?.user?.id);
@@ -371,7 +400,7 @@ export function Proposals({
   );
   const inScope = (item: Proposal) =>
     !projectId || (item.project_id ?? item.diff.project_id) === projectId;
-  const items = proposals.filter(inScope);
+  const items = proposalId ? (selected ? [selected] : []) : proposals.filter(inScope);
   const hidden = admin
     ? proposals.filter((item) => !inScope(item) && item.status === 'open').length
     : 0;
@@ -386,15 +415,28 @@ export function Proposals({
   const baseline = useQueries({
     queries: paths.map((path) => runnerQueryOptions<Row>(status, path)),
   });
-  if (query.error)
-    return (
-      <p role="alert" className="text-danger">
-        {runnerError(query.error)}
-      </p>
-    );
+  if (query.error) return <p role="alert">{runnerError(query.error)}</p>;
+  if (proposalId) {
+    if (query.isPending) return <p role="status">Loading proposal…</p>;
+    if (!selected)
+      return <p>This proposal is unavailable. Ask a runner administrator to check it.</p>;
+    if (baseline.some((item) => item.isPending))
+      return <p role="status">Loading current settings…</p>;
+    if (baseline.some((item) => item.isError))
+      return <p>Current settings are unavailable. Review the change on the full page.</p>;
+  }
   return (
     <div className="grid min-w-0 gap-3">
-      {hidden > 0 && (
+      {selected?.status === 'open' &&
+        selected.kind !== 'config.v1' &&
+        !canDecide &&
+        !projectAdmin &&
+        !(
+          selected.kind === 'credential.change' &&
+          selected.project_id &&
+          canReviewProjectCredentials
+        ) && <p>A runner administrator with access to this resource can decide.</p>}
+      {!proposalId && hidden > 0 && (
         <button
           type="button"
           onClick={scope.showAll}
@@ -406,6 +448,7 @@ export function Proposals({
       {/* A saved search or status must not hide work counted by the runner links. */}
       <TablePreferenceScope.Provider value={undefined}>
         <ProposalList
+          single={!!proposalId}
           status={status}
           items={items}
           filters={scope.filter}

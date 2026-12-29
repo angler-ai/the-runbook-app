@@ -2202,5 +2202,96 @@
     "mcp": null,
     "reason": "internal: The runner creates proposals as part of reviewed writes.",
     "caller": "internal"
+  },
+  {
+    "operation": "get_v1_orgs_org_assistant",
+    "cli": "runbook org assistant settings",
+    "mcp": "get_assistant_settings",
+    "reason": null,
+    "caller": "person"
+  },
+  {
+    "operation": "put_v1_orgs_org_assistant",
+    "cli": "runbook org assistant update",
+    "mcp": "update_assistant_settings",
+    "reason": null,
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_orgs_org_assistant_usage",
+    "cli": "runbook org assistant usage",
+    "mcp": "get_assistant_usage",
+    "reason": null,
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_orgs_org_assistant_conversations",
+    "cli": "runbook org assistant list",
+    "mcp": "list_assistant_conversations",
+    "reason": null,
+    "caller": "person"
+  },
+  {
+    "operation": "post_v1_orgs_org_assistant_conversations",
+    "cli": "runbook org assistant create",
+    "mcp": "create_assistant_conversation",
+    "reason": null,
+    "caller": "person"
+  },
+  {
+    "operation": "get_v1_orgs_org_assistant_conversations_id",
+    "cli": "runbook org assistant get",
+    "mcp": "get_assistant_conversation",
+    "reason": null,
+    "caller": "person"
+  },
+  {
+    "operation": "delete_v1_orgs_org_assistant_conversations_id",
+    "cli": "runbook org assistant delete",
+    "mcp": "delete_assistant_conversation",
+    "reason": null,
+    "caller": "person"
+  },
+  {
+    "operation": "post_v1_orgs_org_assistant_conversations_id_actions_action_id",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: A browser session is required to control a live turn.",
+    "caller": "browser"
+  },
+  {
+    "operation": "post_v1_orgs_org_assistant_conversations_id_messages",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: A browser session is required to control a live turn.",
+    "caller": "browser"
+  },
+  {
+    "operation": "post_v1_orgs_org_assistant_conversations_id_stop",
+    "cli": null,
+    "mcp": null,
+    "reason": "people_only: A browser session is required to control a live turn.",
+    "caller": "browser"
+  },
+  {
+    "operation": "GET /runner/v1/assistant/calls/{call_id}",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Core signs these requests and blocks proxy access.",
+    "caller": "internal"
+  },
+  {
+    "operation": "POST /runner/v1/assistant/check",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Core signs these requests and blocks proxy access.",
+    "caller": "internal"
+  },
+  {
+    "operation": "POST /runner/v1/assistant/stream",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: Core signs these requests and blocks proxy access.",
+    "caller": "internal"
   }
 ]

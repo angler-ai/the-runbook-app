@@ -210,7 +210,7 @@ export function renderEditor(compiler: CompilerBackend, { isNew = false } = {}) 
       </OrgProvider>
     </QueryClientProvider>,
   );
-  return { router, ...utils };
+  return { client, router, ...utils };
 }
 
 /** The textarea stand-in for Monaco: same props, markers listed as text. */

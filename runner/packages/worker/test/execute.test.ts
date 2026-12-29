@@ -8,7 +8,7 @@ import { claimExecutor } from '../src/execute.ts';
 
 it.each([
   ['v1', 'safe'], ['v2', 'safe'], ['v2', 'untyped'], ['v2', 'typed'], ['v2', 'setup-ok'], ['v2', 'setup-error'],
-  ['v2', 'setup-timeout'], ['v2', 'compute-budget'], ['v2', 'parallel'], ['v2', 'denied'], ['v2', 'archive'], ['v2', 'cancel'],
+  ['v2', 'setup-timeout'], ['v2', 'compute-budget'], ['v2', 'restart'], ['v2', 'parallel'], ['v2', 'denied'], ['v2', 'archive'], ['v2', 'cancel'],
   ['v2', 'legacy'], ['v2', 'keyed'], ['v2', 'untrusted'], ['v2', 'large-input']])(
   'uses the profile key and protects reported output in %s (%s)', async (version, resultKind) => {
   const bearer = 't'.repeat(32);
@@ -66,6 +66,7 @@ it.each([
         return Response.json({ session: 'session' });
       case '/internal/sandboxes':
         starts.push(messages.length);
+        if (resultKind === 'restart' && starts.length === 1) throw new TypeError('controller restarted');
         if (resultKind === 'untrusted') return Response.json({ error: { code: 'sandbox.unavailable',
           message: 'token=private' } }, { status: 503 });
         if (resultKind === 'denied') return Response.json({ error: { code: 'sandbox.unavailable',
@@ -74,11 +75,20 @@ it.each([
           controller.abort(new Error('lease lost'));
           request.signal.throwIfAborted();
         }
+        if (resultKind === 'restart') {
+          expect(request.headers.get('x-runbook-capability')).toBe('capability');
+          expect(await request.clone().json()).not.toHaveProperty('capability');
+        }
         expect(await request.json()).toMatchObject({ image: hasSetup ? image : 'image' });
         if (resultKind === 'compute-budget') return Response.json({ level: 'environment', budget: {
           scope: 'environment', key: 'env-1', period: 'month', cap: 2, detail: 'environment Example: monthly budget $2 reached',
         } }, { status: 402 });
         return Response.json({ sandbox_id: sandbox });
+      case `/internal/sandboxes/${sandbox}/renew`:
+        expect(request.headers.get('x-runbook-capability')).toBe('capability');
+        if (resultKind === 'untrusted') return new Response(null, { status: 403 });
+        lifecycle.push('lookup');
+        return Response.json({ error: { code: 'sandbox.retry_available' } }, { status: 410 });
       case `/internal/sandboxes/${sandbox}/exec`:
         lifecycle.push('exec');
         return Response.json({ exit_code: 0, stdout: '{"paths":[]}', stderr: '' });
@@ -107,7 +117,7 @@ it.each([
     messages.push(String(init?.body));
     if (version === 'v2') {
       const id = `call-${messages.length}`;
-      const work = ['parallel', 'denied', 'cancel', 'untrusted'].includes(resultKind) && messages.length === 1;
+      const work = ['restart', 'parallel', 'denied', 'cancel', 'untrusted'].includes(resultKind) && messages.length === 1;
       const parts = [
         ...(work ? [1, 2].map((i) => ({ type: 'tool-call', toolCallId: 'glob-' + i, toolName: 'glob',
           input: JSON.stringify({ pattern: '*' + i }) })) : [
@@ -131,7 +141,7 @@ it.each([
   vi.stubEnv('RUNNER_HARNESS', version);
   try {
     const execute = claimExecutor(config, clients, { verifyCapability: async () => claims }, 'image',
-      { redaction: ['parallel', 'denied', 'cancel', 'archive', 'legacy', 'keyed', 'untrusted', 'large-input'].includes(resultKind)
+      { redaction: ['restart', 'parallel', 'denied', 'cancel', 'archive', 'legacy', 'keyed', 'untrusted', 'large-input'].includes(resultKind)
         ? { redact: (text) => text, stream: () => { throw new Error('unexpected stream'); } }
         : await loadRedaction() });
     const running = execute({ stepRunId: 'step', claim: { id: 'claim', generation: 1 },
@@ -153,6 +163,12 @@ it.each([
       expect(result.status).toBe('succeeded');
       expect(starts).toEqual([0]);
       if (resultKind === 'large-input') expect(messages[0]).toContain('.runbook-input.json');
+      return;
+    }
+    if (resultKind === 'restart') {
+      expect(starts).toEqual([1, 1]);
+      expect(lifecycle).toEqual(['register', 'lookup', 'ready', 'exec', 'exec']);
+      expect(result.status).toBe('succeeded');
       return;
     }
     if (resultKind === 'parallel' || resultKind === 'denied') {

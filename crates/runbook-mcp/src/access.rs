@@ -46,7 +46,15 @@ pub fn access(name: &str) -> Option<Access> {
         "get_org_security" => Owner,
         "change_run_comment" | "reassign_step" | "test_runbook_draft" | "create_project"
         | "create_team" => Everyday,
-        "list_my_tasks" | "list_memory_revisions" => Person,
+        "get_assistant_settings"
+        | "update_assistant_settings"
+        | "get_assistant_usage"
+        | "list_assistant_conversations"
+        | "create_assistant_conversation"
+        | "get_assistant_conversation"
+        | "delete_assistant_conversation"
+        | "list_my_tasks"
+        | "list_memory_revisions" => Person,
         "record_late_result" | "get_function_policy" | "get_publish_policy" => ProjectAdmin,
         "list_runner_vaults"
         | "create_runner_vault"

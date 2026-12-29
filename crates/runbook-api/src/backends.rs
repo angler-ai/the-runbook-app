@@ -79,6 +79,17 @@ impl Limited {
 
 /// Everything the router needs from its host.
 pub trait Backends: Clone {
+    fn assistant(
+        &self,
+        _config: crate::router::RouterConfig,
+        r: crate::Request,
+    ) -> impl Future<Output = crate::problem::Response> {
+        std::future::ready(crate::problem::Response::error(
+            404,
+            "resource.not_found",
+            &r.request_id,
+        ))
+    }
     fn v06_formats_enabled(&self) -> bool {
         false
     }

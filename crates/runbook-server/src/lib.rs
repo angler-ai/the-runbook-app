@@ -595,6 +595,8 @@ mod tests {
 
 mod run_search;
 
+mod assistant;
+pub use assistant::sweep_once as sweep_assistant_calls;
 mod event_stream;
 
 #[cfg(test)]

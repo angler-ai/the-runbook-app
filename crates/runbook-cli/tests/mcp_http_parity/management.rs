@@ -372,6 +372,9 @@ fn management_caller_matrix() {
                     query
                 }
                 "run archive" => json!({"execution_id":archive}),
+                "org assistant update" => json!({"file":{},"etag":"\"assistant-0\""}),
+                "org assistant usage" => json!({"from":"2026-12-01","to":"2026-12-08"}),
+                "org assistant get" | "org assistant delete" => json!({"id":"missing"}),
                 "spec check" => json!({"file":SPEC}),
                 "run continue" => json!({"source_sequence":1}),
                 "run comment add" | "run comment edit" | "run comment delete" => {
@@ -535,6 +538,9 @@ fn management_caller_matrix() {
                 unreachable!()
             };
             let allowed = match r.command {
+                "org assistant settings" | "org assistant list" => (200, ""),
+                "org assistant update" => (403, "auth.mfa_token_replacement_required"),
+                cmd if cmd.starts_with("org assistant ") => (404, "resource.not_found"),
                 "run archive" => (410, "execution.history_expired"),
                 "run continuation" => (422, "continuation.no_failed_step"),
                 "run continue" => (409, "continuation.source_changed"),

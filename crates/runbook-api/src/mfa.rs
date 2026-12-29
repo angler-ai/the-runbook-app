@@ -81,7 +81,7 @@ pub fn partial(session: &ResolvedSession, policy: OrgSecurity, role: OrgRole, no
     policy.require_mfa.applies_to(role) && verified_at(session, policy, now).is_none()
 }
 
-pub(crate) fn fresh(session: &ResolvedSession, policy: OrgSecurity, now: i64) -> bool {
+pub fn fresh(session: &ResolvedSession, policy: OrgSecurity, now: i64) -> bool {
     verified_at(session, policy, now)
         .is_some_and(|time| now.saturating_sub(time) <= i64::from(policy.fresh_minutes) * 60_000)
 }
@@ -90,7 +90,7 @@ pub(crate) fn fresh_at_issue(r: &Request, policy: OrgSecurity, now: i64) -> bool
     matches!(&r.credential, Some(Credential::Session(session)) if session.scopes.is_none() && fresh(session, policy, now))
 }
 
-pub(crate) fn step_up(id: &str, policy: OrgSecurity) -> Response {
+pub fn step_up(id: &str, policy: OrgSecurity) -> Response {
     let mut response = Response::error(403, "auth.mfa_step_up", id);
     response.body["fresh_minutes"] = json!(policy.fresh_minutes);
     response

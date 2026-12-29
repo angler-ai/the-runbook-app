@@ -16,6 +16,7 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot, watch};
 struct Call {
+    assistant: Option<(crate::assistant::Frames, Option<String>)>,
     request: runbook_api::Request,
     trace: opentelemetry::Context,
     /// The request passed the `/internal/*` gate (loopback and the
@@ -183,6 +184,7 @@ impl Worker {
         );
         let (pings, mut ping_rx) = mpsc::channel::<oneshot::Sender<bool>>(8);
         let (shutdown, shutdown_rx) = watch::channel(false);
+        let worker_shutdown = shutdown_rx.clone();
         let origin: Arc<str> = config.origin.as_str().into();
         let image_slot: crate::backends::ImageSlot = Arc::new(tokio::sync::Semaphore::new(1));
         let worker_image_slot = image_slot.clone();
@@ -261,6 +263,7 @@ impl Worker {
                     tokio::select! {
                         _ = &mut stopped => {},
                         _ = local.run_until(async move {
+                            tokio::task::spawn_local(crate::assistant::sweeper(backends.clone()));
                             let audit_db = config.database.clone();
                             let audit_auth = worker_auth.clone();
                             tokio::task::spawn_local(async move {
@@ -365,8 +368,10 @@ impl Worker {
                                         });
                                     }
                                     Work::Api(mut call) => {
+                                        let shutdown = worker_shutdown.clone();
                                         tokio::task::spawn_local(async move {
                                             let _permit = permit;
+                                            let assistant = call.assistant.is_some();
                                             let handle = async {
                                                 if let Some(key) = &call.limit {
                                                     use runbook_api::backends::Backends;
@@ -388,13 +393,18 @@ impl Worker {
                                                     } else {
                                                         router.can_register(call.request).await
                                                     }
+                                                } else if let Some((tx, cookie)) = call.assistant {
+                                                    let stream = crate::assistant::Stream {
+                                                        tx, cookie, shutdown, permits: _permit.semaphore().clone(),
+                                                    };
+                                                    crate::assistant::STREAM.scope(stream, router.handle(call.request)).await
                                                 } else {
                                                     router.handle(call.request).await
                                                 }
                                             };
                                             tokio::select! {
                                                 biased;
-                                                _ = call.reply.closed() => {}
+                                                _ = call.reply.closed(), if !assistant => {}
                                                 response = handle.with_context(call.trace) => {
                                                     let _ = call.reply.send(response);
                                                 }
@@ -637,9 +647,35 @@ async fn dispatch(State(client): State<Client>, request: Request<Body>) -> Respo
     } else {
         client.request_timeout
     };
-    let response = tokio::time::timeout(timeout, process(client, request, nonce, &request_id))
+    let (tx, frames) = if runbook_model::assistant_api::ROUTES.iter().any(|route| {
+        route.response == Some("AssistantEvent")
+            && method == route.method
+            && runbook_api::directory::match_path(route.path, &path).is_some()
+    }) {
+        let (tx, rx) = mpsc::channel(32);
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
+    let response = tokio::time::timeout(timeout, process(client, request, nonce, &request_id, tx))
         .await
         .unwrap_or_else(|_| ApiResponse::error(503, "server.timeout", &request_id));
+    if response.status == 200
+        && let Some(frames) = frames
+    {
+        let stream = futures_util::stream::unfold(frames, |mut frames| async move {
+            frames.recv().await.map(|item| (item, frames))
+        });
+        let mut response = Response::builder().status(200);
+        for (name, value) in runbook_api::sse::HEADERS {
+            response = response.header(*name, *value);
+        }
+        return response
+            .header("x-request-id", request_id)
+            .header("x-accel-buffering", "no")
+            .body(Body::from_stream(stream))
+            .expect("fixed SSE headers");
+    }
     if response.problem
         && let Some(failed) =
             runbook_api::http::oauth_callback_failure(method.as_str(), &path, &request_id)
@@ -681,7 +717,13 @@ async fn credential(
     )
     .await
 }
-async fn process(client: Client, request: Request<Body>, nonce: String, id: &str) -> ApiResponse {
+async fn process(
+    client: Client,
+    request: Request<Body>,
+    nonce: String,
+    id: &str,
+    frames: Option<crate::assistant::Frames>,
+) -> ApiResponse {
     let peer = peer(&request);
     let ip = client_ip(&client, &request);
     let (parts, body) = request.into_parts();
@@ -705,7 +747,7 @@ async fn process(client: Client, request: Request<Body>, nonce: String, id: &str
     {
         return ApiResponse::error(404, "resource.not_found", id);
     }
-    let (credential, _) = if internal {
+    let (credential, cookie) = if internal {
         (None, None)
     } else {
         match credential(&client, &parts.method, parts.uri.path(), &parts.headers, id).await {
@@ -791,6 +833,7 @@ async fn process(client: Client, request: Request<Body>, nonce: String, id: &str
     let (reply, receive) = oneshot::channel();
     if queue
         .try_send(Call {
+            assistant: frames.map(|tx| (tx, cookie)),
             request,
             trace: opentelemetry::Context::current(),
             internal,

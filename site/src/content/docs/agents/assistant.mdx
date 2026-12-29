@@ -1,0 +1,133 @@
+---
+title: In-app assistant
+description: Ask about a run, review proposed changes, and manage access and spending.
+sidebar:
+  order: 4
+---
+
+Open **Assistant** from the top bar or press **Cmd+J** on a Mac or
+**Ctrl+J** on Windows or Linux. If the button is missing, ask an organization
+administrator whether the assistant is enabled.
+
+On a run page, try “Which step is waiting, and who can take it?” The assistant
+can read the same run information you can. It receives the page path and
+relevant IDs. It can search the product documentation, look up runs and draft
+a change. Your request, conversation history and relevant tool results go to
+the configured model through your runner. Keep passwords, keys and other
+secrets out of messages, page URLs and run content.
+
+## Choose a subject
+
+Ask a general question from Home without picking a project. To ask about a
+particular runbook, function, skill or agent, choose it at the bottom left of
+the message box. An item's page selects it automatically. You can change the
+selection or clear it. Each message keeps the name of the item you chose.
+
+If you select the runbook that a run belongs to, the assistant keeps the
+run and step in context. Selecting a different item clears those details.
+The assistant checks your access before it contacts the model. If you cannot
+open the item, pick another one or ask a project administrator for access.
+
+## Review a change
+
+Check the target and fields before choosing **Confirm**. The server checks
+your permissions again and uses the values on the saved proposal. **Dismiss**
+skips it. Sending a new message or waiting 24 hours expires pending proposals.
+
+For a function, check the source and file path. A path change alone cannot
+create a new library version. For a skill, check every file, including removals. Binary files appear as base64. For an agent, check
+the changed settings, including permissions and limits. If someone saves a
+new version before you confirm, the assistant stops the edit. Ask it to read
+the latest version and propose the change again.
+
+When publishing, compare the published source with the draft. If either
+version uses functions, review the function changes, warnings and reach in
+the runbook editor and publish there.
+
+An approval needs a separate decision from an eligible reviewer. Open the
+approval card or its full page and complete any verification there.
+
+As a conversation fills the model’s context window, the assistant drops older
+turns from the next request. You can still read them in the conversation.
+Repeat important details if the assistant needs them again. The warning uses
+the last call’s input and output tokens when the model’s limit is known.
+
+Use **Stop** to interrupt a turn. Closing the connection stops generation.
+A partial reply records whether it stopped, failed or reached the model’s
+output limit. The assistant leaves partial replies out of future requests.
+A confirmed change continues if you leave. Reopen the conversation to see
+its outcome. If the outcome is unknown,
+check the full page before requesting another change.
+
+Only you can read your conversations, including when someone else administers
+the organization. Delete a conversation to remove its messages and proposals
+immediately. Inactive conversations expire after 90 days. Removing a person
+also removes their conversations. Audit and cost records remain separate.
+
+## Set up an organization
+
+An owner or administrator opens **Organization settings → Assistant** and
+verifies MFA to change settings. The assistant starts off. Select a registered
+runner, a runner group and a model profile shared with the whole organization.
+The server checks the selection without making a model call. If the check
+fails, review sharing and model credentials on the runner page.
+
+Changing the profile applies the new model and its limits to the next turn
+in existing conversations. The new model can receive earlier messages and
+tool results. The assistant removes private reasoning and provider-specific
+data before switching. Each reply keeps the model that answered it. You can
+still read and delete your own conversations when the assistant is off.
+
+The default spending limits are $20 per organization per day, $200 per
+organization per month and $5 per person per day. The runner reserves the
+maximum cost of each call before dispatch. Its organization and group limits
+also apply. Check **Analytics** for total assistant cost. Usage shows your
+costs or, for administrators, spending by person. Calls interrupted before
+settlement can take at least 15 minutes to appear.
+
+An organization can add instructions such as “Use our incident template
+when drafting an incident runbook.” Instructions cannot grant permissions.
+Disabling the assistant stops open turns and prevents new messages. Settings
+remain available for administrators to turn it back on.
+
+## CLI, MCP and API
+
+Use a personal login. The CLI and MCP commands cover settings, usage and your
+own conversations. For example, to check your spend and read a conversation,
+run the following commands.
+
+```sh
+runbook org assistant usage --from 2026-12-01 --to 2026-12-31 --json
+runbook org assistant list --json
+runbook org assistant get <id> --json
+```
+
+Read the current settings with `runbook org assistant settings --json`.
+Keep the returned ETag, including its quotes. Save the settings fields in
+a JSON file and use `runbook org assistant update --file settings.json --etag '<etag>'`.
+If another administrator changed settings first, read them again before editing.
+See the [CLI reference](/reference/cli/) and [MCP reference](/reference/mcp/).
+
+For messages, pass the page path in `context.path`. The optional
+`context.subject` takes a `kind`, an `id` and a `project_id`. Only agents
+require and accept a `runner_id` (the installation ID). Missing and unreadable
+subjects both return HTTP 404 with `assistant.subject_not_found`.
+
+Administrator settings include the optional, read-only `effort` reported
+when the runner checked the profile. Set effort on the model profile.
+
+The [API explorer](/api/) lists the routes under `/v1/orgs/{org}/assistant`.
+Personal tokens need `executions:read` for reads, `executions:act` to create
+or delete conversations, and `project:admin` and MFA proof at issuance for settings updates. Sending a
+message, confirming or dismissing an action, and stopping a turn require a
+browser session with CSRF protection. Messages and decisions return a
+server-sent event stream. Each turn ends after at most 25 model calls, 40
+tool calls or 10 minutes. You can run one turn per conversation and up to
+three across conversations.
+
+If settings change while the server is accepting a turn, HTTP 409 with
+`assistant.profile_changed` means the server saved no message, claimed no
+action and made no model call. You can safely send the request again. A
+`cost` event and a saved assistant message can include the served `model`.
+Partial messages include `termination` with the value `stopped`, `failed`
+or `output_limit`.

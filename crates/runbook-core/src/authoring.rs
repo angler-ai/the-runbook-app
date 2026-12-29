@@ -35,6 +35,7 @@ pub enum AuthoringCommand {
     PublishReview(Box<crate::publish_proposals::PublishCommand>),
     Skill {
         version: SkillVersion,
+        expected_head: Option<String>,
     },
     /// Git sync (2026-11-17): every file compiled and its snapshot stored
     /// before the commit; the stores apply the batch in one transaction
@@ -357,4 +358,9 @@ pub fn skill_view(version: SkillVersion, latest: bool) -> SkillVersionView {
         usages: vec![],
         latest,
     }
+}
+
+/// The absence of a name is itself a precondition when proposing a new skill.
+pub fn skill_tag(hash: Option<&str>) -> String {
+    format!(r#""skill-{}""#, hash.unwrap_or("new"))
 }

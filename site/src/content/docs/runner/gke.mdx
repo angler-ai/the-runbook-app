@@ -257,6 +257,13 @@ sandbox fails the attempt and uses the step's retry policy. The three
 writable mounts use bounded `emptyDir` volumes. The Docker PID limit and
 `noexec` on `/tmp` and `/runbook-results` have no pod equivalents here.
 
+If the sandbox controller restarts during startup, the worker retries for
+up to one minute within the step deadline. Function steps and native agents
+check for an existing sandbox before trying again. If a previous controller
+may already have launched one and the new controller cannot recover it,
+the attempt fails safely. The worker never repeats setup or function code
+as part of a startup retry. Policy, quota and image errors are final.
+
 The gateway has one replica. Its restart discards listeners, and the
 controller reaps attempts that lose their listener. Live release material
 is republished by the vault's renewal loop. Sandboxes can reach the

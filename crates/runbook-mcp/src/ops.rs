@@ -307,6 +307,18 @@ pub async fn publish<B: AsyncBackend + ?Sized>(
 ) -> Result<(u64, Value), BackendError> {
     let draft = get_draft(b, runbook_id).await?;
     expect_revision(&draft, expected)?;
+    publish_draft(b, runbook_id, &draft, key, review_only).await
+}
+
+// MCP uses the source of this exact revision for the graph, even if a new
+// revision is saved while the publish request is in flight.
+pub(crate) async fn publish_draft<B: AsyncBackend + ?Sized>(
+    b: &mut B,
+    runbook_id: &str,
+    draft: &Draft,
+    key: &str,
+    review_only: bool,
+) -> Result<(u64, Value), BackendError> {
     let path = format!("/v1/runbooks/{runbook_id}/publish-review");
     let prepare = HttpCall {
         method: "POST",

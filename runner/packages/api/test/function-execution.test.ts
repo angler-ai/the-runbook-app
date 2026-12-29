@@ -176,6 +176,10 @@ it.skipIf(!hasTestDatabase)('lets a retried sandbox creation take a fresh comput
   });
   // A Kubernetes backend whose first pod fails before it reaches a node.
   let starts = 0;
+  let notifyLaunch!: () => void;
+  let resume!: () => void;
+  const launched = new Promise<void>(resolve => { notifyLaunch = resolve; });
+  const resumed = new Promise<void>(resolve => { resume = resolve; });
   const backend = Object.create(KubernetesSandboxBackend.prototype) as KubernetesSandboxBackend;
   Object.assign(backend, {
     allocateNetwork: async (id: string) => ({ id }),
@@ -185,6 +189,10 @@ it.skipIf(!hasTestDatabase)('lets a retried sandbox creation take a fresh comput
       if (++starts === 1) throw new Error('image pull failed');
       const at = Date.now() - 1000;
       onRunning({ vcpu: 0.5, gib: 0.5 }, at);
+      if (starts === 2) {
+        notifyLaunch();
+        await resumed;
+      }
       await provision();
       return { id, containerId: 'uid', network, listener: { proxy_url: '', listener_secret: '', ca_pem: '' },
         resources: { vcpu: 0.5, gib: 0.5 }, startedAt: at };
@@ -213,8 +221,23 @@ it.skipIf(!hasTestDatabase)('lets a retried sandbox creation take a fresh comput
     // starts, so its hold is released and the second creation gets a new one.
     await expect(create()).rejects.toMatchObject({ status: 503, code: 'sandbox.unavailable' });
     expect(await holds()).toEqual(['released']);
-    await expect(create()).resolves.toMatchObject({ status: 201 });
+    const pending = create();
+    await launched;
     expect(await holds()).toEqual(['released', 'reserved']);
+    // A crash after the pod was launched but before the response loses
+    // the controller's in-memory map. A replacement must never start it again.
+    const replacement = sandboxService(backend, config, verifier, () => {}, { kubernetes: true });
+    const retry = replacement.routes.find(r => r.path === '/internal/functions')!;
+    try {
+      await expect(retry.handle({ caller: 'worker', runnerId: 'r', params: {},
+        body: { capability: 's1', source, stdin: JSON.stringify({ inputs: {}, operation: null }) },
+      })).rejects.toMatchObject({ status: 409, code: 'sandbox.compute_hold_used' });
+      expect(starts).toBe(2);
+    } finally {
+      resume();
+      await expect(pending).resolves.toMatchObject({ status: 201 });
+      for (const entry of replacement.live.values()) clearTimeout(entry.timer);
+    }
     // The released hold is neither spend nor a function start.
     expect((await pool.query("SELECT count(*)::int AS n FROM usage_events WHERE kind='compute'")).rows).toEqual([{ n: 0 }]);
 

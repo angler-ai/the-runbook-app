@@ -87,7 +87,10 @@ fn resources_list_walks_orgs_projects_and_runbooks_and_keeps_published_ones() {
     ]);
     let r = rpc(&mut b, "resources/list", json!({}));
     let resources = r["result"]["resources"].as_array().unwrap();
-    assert_eq!(resources.len(), 1, "{r}");
+    assert_eq!(resources.len(), 2, "{r}");
+    assert_eq!(resources[1]["uri"], "ui://runbook/graph.html");
+    assert_eq!(resources[1]["mimeType"], "text/html;profile=mcp-app");
+    assert_eq!(resources[1]["_meta"]["ui"], json!({"prefersBorder":true}));
     let item = &resources[0];
     assert_eq!(item["uri"], format!("runbook://runbooks/{RB}"));
     assert_eq!(item["name"], "deploy");
@@ -108,11 +111,15 @@ fn resources_list_walks_orgs_projects_and_runbooks_and_keeps_published_ones() {
 }
 
 #[test]
-fn resources_list_is_empty_for_a_credential_that_reads_no_catalog() {
+fn resources_list_contains_only_the_static_app_for_a_credential_that_reads_no_catalog() {
     // An execution credential is refused by the directory routes.
     let mut b = fake(vec![problem(403, "auth.forbidden")]);
     let r = rpc(&mut b, "resources/list", json!({}));
-    assert_eq!(r["result"]["resources"], json!([]), "{r}");
+    assert_eq!(
+        r["result"]["resources"][0]["uri"],
+        "ui://runbook/graph.html"
+    );
+    assert_eq!(r["result"]["resources"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -127,7 +134,7 @@ fn resources_list_skips_projects_the_credential_cannot_read() {
         ok(catalog_page()),
     ]);
     let r = rpc(&mut b, "resources/list", json!({}));
-    assert_eq!(r["result"]["resources"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["result"]["resources"].as_array().unwrap().len(), 2, "{r}");
 }
 
 #[test]

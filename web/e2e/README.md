@@ -33,6 +33,31 @@ stack from `scripts/dev/review.sh` (its owner's browser token, project `ops`), w
 `E2E_REVIEW_STATE_DIR=<the stack's state dir> E2E_BASE_URL=http://127.0.0.1:<its Vite port> npx
 playwright test e2e/builder.spec.ts`. `global-setup.ts` skips its harness check in that mode.
 
+## Assistant in Chromium
+
+`npm run e2e:assistant` is a separate test against the built web app, native server,
+email sign-in, and runner API, gateway, vault and cost ledger. Only the provider
+response is scripted, using the runner evaluation fixture. No provider keys are
+needed. Use local PostgreSQL with permission to create and drop databases. Core
+and the runner each get a fresh database. The test stops its services and drops
+both databases, including on assertion failures.
+
+With the web dependencies and Chromium installed as above, run from the repository root.
+
+```sh
+cargo build --locked -p runbook-server
+(cd auth && npm ci --ignore-scripts && npm run build)
+(cd runner && npm ci --ignore-scripts)
+cd web
+npm run build
+export DATABASE_URL='postgres://postgres@127.0.0.1:55471/postgres?sslmode=disable'
+ASSISTANT_SCREENSHOTS=/tmp/runbook-080-real npm run e2e:assistant
+```
+
+Set `CARGO_TARGET_DIR` or `RUNBOOK_SERVER_BIN` if the binary is outside the default
+target directory. Omit `ASSISTANT_SCREENSHOTS` to skip saving images. As with
+`e2e:oauth`, take the shared Postgres lock when using a shared cluster.
+
 ## What `npm run e2e` does
 
 `e2e/harness/run.ts`:

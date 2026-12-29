@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { CREDENTIAL_PLACEHOLDER_PREFIX, isCredentialFile, MAX_GENERIC_SECRET_BYTES } from '@runbook/runner-shared/credential-source';
 import { sandboxIdForClaim, type CapabilityVerifier } from '@runbook/runner-shared/capability';
 import type { Config } from '@runbook/runner-shared/config';
-import type { ExecRequest, SandboxListenerResponse, SandboxSize } from '@runbook/runner-shared/contracts/internal';
+import type { CreateSandboxRequest, ExecRequest, SandboxListenerResponse } from '@runbook/runner-shared/contracts/internal';
 import { HttpError, type Route, type RouteContext } from '@runbook/runner-shared/http';
 import type { GrantClaims } from '@runbook/runner-shared/contracts/core';
 import { type DockerSandbox, DockerSandboxBackend, type SandboxNetwork } from './docker.ts';
@@ -45,6 +45,15 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
   const live = new Map<string, RunningSandbox>();
   const creating = new Map<string, AbortController>();
   const deleting = new Map<string, Promise<void>>();
+  let closing = false;
+
+  function beginCreation(id: string) {
+    if (closing) throw new HttpError(503, 'sandbox.shutting_down', 'sandbox controller shutting down');
+    if (live.has(id) || creating.has(id)) throw new HttpError(409, 'sandbox.exists', 'sandbox already exists');
+    const creation = new AbortController();
+    creating.set(id, creation);
+    return creation;
+  }
 
   async function gateway(method: 'POST' | 'DELETE', path: string, body: object) {
     try {
@@ -90,6 +99,18 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
     return task;
   }
 
+  async function discardCreation(id: string, network: SandboxNetwork | undefined, listenerRequested: boolean,
+    capability: string, hold: ComputeHold | undefined, started: number | undefined, resources: DockerSandbox['resources']) {
+    const removed = !network || await backend.destroy(id, network).then(() => true, () => false);
+    if (listenerRequested) await deleteListener(id, capability).catch(() => undefined);
+    // An uncertain launch or teardown keeps the hold for reconciliation.
+    // Only a confirmed non-start can free it for another creation.
+    if (hold && removed) {
+      await (started === undefined ? hold.release()
+        : hold.settle(Math.floor(performance.now()) - started, resources)).catch(() => undefined);
+    }
+  }
+
   async function verify(id: string | undefined, capability: unknown) {
     if (typeof capability !== 'string') throw new HttpError(401, 'capability.invalid', 'the step capability is invalid');
     const claims = await verifier.verifyCapability(capability);
@@ -98,11 +119,17 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
     return { capability, claims };
   }
 
-  async function forRoute(ctx: RouteContext, forWork = false) {
+  async function forRoute(ctx: RouteContext, forWork = false, checkRetry = false) {
     const { id } = ctx.params;
-    await verify(id, ctx.request?.headers['x-runbook-capability']);
+    const { capability } = await verify(id, ctx.request?.headers['x-runbook-capability']);
     if (creating.has(id ?? '')) throw new HttpError(409, 'sandbox.creating', 'sandbox creation in progress');
     const entry = live.get(id ?? '');
+    if (!entry && checkRetry && !deleting.has(id ?? '')) {
+      if (closing) throw new HttpError(503, 'sandbox.shutting_down', 'sandbox controller shutting down');
+      if ((await compute.rates(capability)).exclusive_compute === true) {
+        throw new HttpError(410, 'sandbox.retry_available', 'sandbox absent, exclusive retry supported');
+      }
+    }
     if (!entry || deleting.has(id ?? '') || (forWork && entry.fenced)) throw forWork ? gone() : missing();
     return entry;
   }
@@ -127,9 +154,10 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
   const callers = ['worker', 'anthropic'] as const;
   const routes: Route[] = [{
     method: 'POST', path: '/internal/sandboxes', callers,
-    handle: ({ body, request }) => inSpan('sandbox.create', async () => {
-      const input = body as { capability?: unknown; size?: SandboxSize; image?: unknown } | undefined;
-      let { claims, capability } = await verify(undefined, input?.capability);
+    handle: ({ body, request, caller }) => inSpan('sandbox.create', async () => {
+      const input = body as Partial<CreateSandboxRequest> | undefined;
+      const retry = caller === 'worker' && input?.retry === true;
+      let { claims, capability } = await verify(undefined, retry ? request?.headers['x-runbook-capability'] : input?.capability);
       if (claims.function) throw missing();
       const environment = options.environments ? await compute.environment(capability) : undefined;
       const image = environment?.image ?? backend.image;
@@ -138,9 +166,7 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
         throw new HttpError(422, 'sandbox.invalid_template', 'invalid sandbox template');
       }
       const id = sandboxIdForClaim(claims);
-      if (live.has(id) || creating.has(id)) throw new HttpError(409, 'sandbox.exists', 'sandbox already exists');
-      const creation = new AbortController();
-      creating.set(id, creation);
+      const creation = beginCreation(id);
       const signal = request?.signal
         ? AbortSignal.any([creation.signal, request.signal]) : creation.signal;
       let network: SandboxNetwork | undefined;
@@ -181,7 +207,8 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
         // Autopilot can adjust requests. Reserve the maximum footprint
         // allowed by the sandbox admission policy before creating a pod.
         const estimate = options.kubernetes ? SIZES.large : undefined;
-        const admission = await compute.reserve(capability, input.size, rates, estimate);
+        const admission = await compute.reserve(capability, input.size, rates, estimate,
+          caller === 'anthropic' ? 'anthropic' : 'worker', retry);
         if ('level' in admission) {
           await backend.destroy(id, network);
           if (listenerRequested) await deleteListener(id, capability);
@@ -204,7 +231,8 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
             if (admitted.vcpu > SIZES.large.vcpu || admitted.gib > SIZES.large.gib) throw unavailable();
           }, image)
           : await backend.start(id, network, input.size, dockerListener!, hold.timeoutMs, image,
-            { custom: environment?.custom, setup: Boolean(environment?.setup) });
+            { custom: environment?.custom, setup: Boolean(environment?.setup),
+              onStarted: () => { started = Math.floor(performance.now()); } });
         started ??= Math.floor(performance.now());
         const startedAt = sandbox.startedAt ?? Date.now();
         const timer = setTimeout(() => {
@@ -254,11 +282,7 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
         return { status: 201, body: { sandbox_id: id } };
       } catch (error) {
         if (entry && live.has(id)) await destroy(entry).catch(() => undefined);
-        if (!entry) {
-          if (network) await backend.destroy(id, network).catch(() => undefined);
-          if (hold) await hold.settle(started === undefined ? 0 : Math.floor(performance.now()) - started, resources).catch(() => undefined);
-          if (listenerRequested) await deleteListener(id, capability).catch(() => undefined);
-        }
+        if (!entry) await discardCreation(id, network, listenerRequested, capability, hold, started, resources);
         throw error instanceof HttpError ? error : unavailable();
       } finally {
         creating.delete(id);
@@ -267,7 +291,9 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
   }, {
     method: 'POST', path: '/internal/sandboxes/{id}/renew', callers,
     async handle(ctx) {
-      const entry = await forRoute(ctx, true);
+      // Ordinary lease renewals must still receive sandbox.gone.
+      const checkRetry = ctx.caller === 'worker' && (ctx.body as { check_retry?: boolean } | undefined)?.check_retry === true;
+      const entry = await forRoute(ctx, true, checkRetry);
       const { sandbox } = entry;
       const fresh = await verify(sandbox.id, ctx.request?.headers['x-runbook-capability']);
       // A confirmed keyed write adds provider_ref to the operation; the sandbox lives on.
@@ -358,7 +384,8 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
     method: 'POST', path: '/internal/functions', callers: ['worker'], maxBodyBytes: 1024 * 1024,
     async handle({ request, body, runnerId }) {
       const input = body as Partial<FunctionSandboxRequest> | undefined;
-      let { claims, capability } = await verify(undefined, input?.capability);
+      const retry = input?.retry === true;
+      let { claims, capability } = await verify(undefined, retry ? request?.headers['x-runbook-capability'] : input?.capability);
       const fn = claims.function;
       if (!fn || (runnerId && claims.runner_id !== runnerId)) throw missing();
       if (typeof input?.source !== 'string' || !wellFormedUtf8(input.source) ||
@@ -381,11 +408,9 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
       const absolute = Math.min(fn.deadline_ms, startWall + FUNCTION_LIMITS.provisionMs + runMs);
       if (absolute <= startWall) throw timeout();
       const id = sandboxIdForClaim(claims);
-      if (live.has(id) || creating.has(id)) throw new HttpError(409, 'sandbox.exists', 'sandbox already exists');
-      const creation = new AbortController();
       const deadline = AbortSignal.timeout(absolute - startWall);
+      const creation = beginCreation(id);
       const signal = AbortSignal.any([creation.signal, deadline, ...(request?.signal ? [request.signal] : [])]);
-      creating.set(id, creation);
       let network: SandboxNetwork | undefined;
       let listenerRequested = false;
       let hold: ComputeHold | undefined;
@@ -419,7 +444,7 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
         const bounded = AbortSignal.any([signal, window.signal]);
         if (![0.5, 1].includes(environment.vcpu)) throw unavailable();
         const profile = options.kubernetes ? GKE_FUNCTION_RESOURCES : { ...FUNCTION_RESOURCES, vcpu: environment.vcpu };
-        const reservation = await compute.reserve(capability, 'small', { ...rates, timeout_s: allowance / 1000 }, profile, true);
+        const reservation = await compute.reserve(capability, 'small', { ...rates, timeout_s: allowance / 1000 }, profile, 'function', retry);
         if ('level' in reservation) return { status: 402, body: reservation };
         hold = reservation;
         bounded.throwIfAborted();
@@ -475,15 +500,7 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
         return { status: 201, body: { sandbox_id: id } };
       } catch (error) {
         if (entry) await destroy(entry).catch(() => undefined);
-        else {
-          if (network) await backend.destroy(id, network).catch(() => undefined);
-          if (listenerRequested) await deleteListener(id, capability).catch(() => undefined);
-          // A sandbox that never started frees its hold for the worker's retry.
-          if (hold) {
-            await (started === undefined ? hold.release()
-              : hold.settle(Math.floor(performance.now()) - started, resources)).catch(() => undefined);
-          }
-        }
+        else await discardCreation(id, network, listenerRequested, capability, hold, started, resources);
         throw Date.now() >= absolute ? timeout() : window.signal.reason instanceof HttpError ? window.signal.reason
           : error instanceof HttpError ? error : unavailable();
       } finally {
@@ -534,7 +551,7 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
       }
     },
   }];
-  return { routes, live, destroy, busy: () => live.size + creating.size, owns: (id: string, uid?: string) => {
+  return { routes, live, destroy, stopCreating() { closing = true; }, busy: () => live.size + creating.size, owns: (id: string, uid?: string) => {
     const entry = live.get(id);
     return entry ? uid === undefined || uid === entry.sandbox.containerId : creating.has(id);
   } };

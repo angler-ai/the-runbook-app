@@ -1,11 +1,26 @@
 # The Runbook
 
-**A system of record for operations, run by agents and people.** Write a
-procedure once as a short YAML file. Agents do their steps, people approve
-and take over where judgment matters, and every run leaves a readable record
-of who did what, with logs, outputs and evidence.
+**Runbooks that AI agents and people run together.** Write a procedure once
+as a short YAML file. Agents do their steps, people approve and take over
+where judgment matters, and every run leaves a readable record of who did
+what, with logs, outputs and evidence.
+
+**[Try the demo](https://demo.therunbook.app)** (no sign-in) ·
+[Docs](https://docs.therunbook.app) ·
+[Run it with Docker](https://docs.therunbook.app/getting-started/docker/)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/assistant-dark.png">
+  <img alt="The Runbook home page. The assistant explains that a production release needs a decision and shows its approval card." src="docs/images/assistant-light.png">
+</picture>
 
 Open source and self-hosted with Docker and PostgreSQL. Built by [Angler AI](https://getangler.ai).
+
+| A runbook | A finished run |
+| --- | --- |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/runbook-dark.png"><img alt="A runbook graph. An agent checks a canary, a person approves, then a check verifies the endpoint." src="docs/images/runbook-light.png"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/run-dark.png"><img alt="A finished run that reads like a report, with each step's result and the agent that did it." src="docs/images/run-light.png"></picture> |
+
+The screenshots come from the demo and show sample data.
 
 ---
 
@@ -85,6 +100,9 @@ if a person on call chooses `ship`.
   the web app or Slack. Leases keep crashed agents from holding work forever.
   The CLI, MCP and REST API let agents and scripts work steps, attach evidence
   and turn what they learn into runbook memory for human review.
+- **In-app assistant.** Ask why a run failed or have it draft a change. It has
+  the same access as the person asking, and every change waits for them to
+  confirm. It is off until an administrator turns it on, and needs the runner.
 - **Optional runner.** Set up model providers, MCP servers, credentials, policy
   and budgets at the organization level. Configure agents in each project and
   target them from steps. The runner starts a sandbox when an agent needs to
@@ -138,9 +156,9 @@ same runbook tools, approvals, budgets and audit.
 | Connect your agent or install the runner | [Agents](https://docs.therunbook.app/agents/) and [runner setup](https://docs.therunbook.app/runner/setup/) |
 | Install the CLI or configure sign-in | [CLI quick start](https://docs.therunbook.app/getting-started/cli/) and [multi-factor sign-in](https://docs.therunbook.app/security/multi-factor/) |
 
-## Upgrade to v0.7.3
+## Upgrade to v0.8.0
 
-Read the [v0.7.3 release notes](https://docs.therunbook.app/changelog/#073)
+Read the [v0.8.0 release notes](https://docs.therunbook.app/changelog/#080)
 first. If you are upgrading from 0.3.2 or earlier, also read the
 [v0.4.0 release notes](https://docs.therunbook.app/changelog/#040): a rollback
 to 0.3.2 needs extra steps, and signing secrets for webhook triggers need
@@ -177,7 +195,8 @@ If you're upgrading from 0.1.x, also complete the following v0.2.0 steps.
    with `RUNNER_CONNECTION_PRESETS` (or Terraform's
    `runner_connection_presets`).
 
-See the [v0.7.3 release notes](https://docs.therunbook.app/changelog/#073),
+See the [v0.8.0 release notes](https://docs.therunbook.app/changelog/#080),
+[v0.7.3 release notes](https://docs.therunbook.app/changelog/#073),
 [v0.7.2 release notes](https://docs.therunbook.app/changelog/#072),
 [v0.7.0 release notes](https://docs.therunbook.app/changelog/#070),
 [v0.6.0 release notes](https://docs.therunbook.app/changelog/#060),

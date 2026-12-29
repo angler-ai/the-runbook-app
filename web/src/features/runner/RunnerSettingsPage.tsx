@@ -164,7 +164,15 @@ export function RunnerSettingsPage() {
           />
         );
       case 'models':
-        return <Models status={status} org={org} editable={editable} projects={projects} />;
+        return (
+          <Models
+            assistantPreset={hash === 'assistant-profile'}
+            status={status}
+            org={org}
+            editable={editable}
+            projects={projects}
+          />
+        );
       case 'connections':
         return connection ? (
           <ConnectionPage

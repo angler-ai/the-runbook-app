@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import { HttpError } from '@runbook/runner-shared/http';
 
-export type Level = 'environment' | 'step' | 'run' | 'agent' | 'project' | 'group' | 'org';
+export type Level = 'assistant' | 'assistant_user' | 'environment' | 'step' | 'run' | 'agent' | 'project' | 'group' | 'org';
 export type Period = 'step' | 'run' | 'day' | 'month';
 type Cap = 'step' | 'run' | `${Exclude<Level, 'step' | 'run'>}:${'day' | 'month'}`;
 
@@ -30,13 +30,19 @@ export interface BudgetContext {
   caps: Partial<Record<Cap, number>>;
 }
 
-export function budgetBuckets(context: BudgetContext, now: Date) {
+export type AssistantBudget = Pick<BudgetContext, 'stepId' | 'groupId' | 'runnerId' | 'orgId' | 'timeZone' |
+  'alerts' | 'caps' | 'pinnedCaps'> & { userId: string };
+
+export function budgetBuckets(context: BudgetContext | AssistantBudget, now: Date) {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: context.timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
   }).formatToParts(now);
   const value = (name: string) => parts.find(({ type }) => type === name)?.value;
   const month = `${value('year')}-${value('month')}`;
-  const definitions: [Level, string, Period, Cap][] = [
+  const definitions: [Level, string, Period, Cap][] = 'userId' in context ? [
+    ['assistant_user', context.userId, 'day', 'assistant_user:day'],
+    ['assistant', context.orgId, 'day', 'assistant:day'], ['assistant', context.orgId, 'month', 'assistant:month'],
+  ] : [
     ['step', context.attemptId ? `${context.stepId}/${context.attemptId}` : context.stepId, 'step', 'step'],
     ['run', context.runId, 'run', 'run'],
     ['agent', context.agentId, 'day', 'agent:day'], ['agent', context.agentId, 'month', 'agent:month'],
@@ -45,9 +51,11 @@ export function budgetBuckets(context: BudgetContext, now: Date) {
       ['environment', context.environmentId, 'day', 'environment:day'],
       ['environment', context.environmentId, 'month', 'environment:month'],
     ] as [Level, string, Period, Cap][] : []),
+  ];
+  definitions.push(
     ['group', context.groupId, 'day', 'group:day'], ['group', context.groupId, 'month', 'group:month'],
     ['org', context.orgId, 'day', 'org:day'], ['org', context.orgId, 'month', 'org:month'],
-  ];
+  );
   return definitions.map(([level, key, period, cap]) => {
     const start = period === 'day' ? `${month}-${value('day')}` : period === 'month' ? `${month}-01` : null;
     const id = createHash('sha256').update(JSON.stringify([level, key, period, start])).digest('hex');

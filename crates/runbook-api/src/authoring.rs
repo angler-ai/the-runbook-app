@@ -420,7 +420,10 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                             store_error(r, e)
                         }
                     })?;
-                    AuthoringCommand::Skill { version }
+                    AuthoringCommand::Skill {
+                        version,
+                        expected_head: r.if_match.clone(),
+                    }
                 }
                 _ => return Err(error(r, 404, "resource.not_found")),
             };
@@ -663,7 +666,7 @@ fn store_error(r: &Request, e: StoreError) -> Error {
         StoreError::InvalidBatch(code) => error(
             r,
             match code {
-                "catalog.draft_conflict" => 412,
+                "catalog.draft_conflict" | "skill.head_changed" => 412,
                 "catalog.invalid_slug" => 422,
                 _ => 409,
             },

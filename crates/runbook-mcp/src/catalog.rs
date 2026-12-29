@@ -57,7 +57,7 @@ impl RpcError {
 type Rpc<T> = Result<T, RpcError>;
 
 /// Every item of a paginated REST collection (`items`, `next_cursor`).
-pub(crate) async fn walk<B: AsyncBackend + ?Sized>(
+pub async fn walk<B: AsyncBackend + ?Sized>(
     b: &mut B,
     path: &str,
 ) -> Result<Vec<Value>, BackendError> {
@@ -186,10 +186,15 @@ pub async fn list_resources<B: AsyncBackend + ?Sized>(b: &mut B, params: &Value)
         .iter()
         .filter(|(key, _)| after.as_ref().is_none_or(|after| key > after))
         .collect();
-    let page: Vec<Value> = rest.iter().take(PAGE).map(|(_, v)| v.clone()).collect();
+    // The static app belongs to the first page only. Keep the runbook cursor stable.
+    let limit = PAGE - usize::from(after.is_none());
+    let mut page: Vec<Value> = rest.iter().take(limit).map(|(_, v)| v.clone()).collect();
+    if after.is_none() {
+        page.push(crate::graph::resource());
+    }
     let mut result = json!({"resources": page});
-    if rest.len() > PAGE {
-        result["nextCursor"] = json!(cursor_of(&rest[PAGE - 1].0));
+    if rest.len() > limit {
+        result["nextCursor"] = json!(cursor_of(&rest[limit - 1].0));
     }
     Ok(result)
 }
@@ -216,6 +221,9 @@ pub async fn read_resource<B: AsyncBackend + ?Sized>(b: &mut B, params: &Value) 
     let uri = params["uri"]
         .as_str()
         .ok_or_else(|| RpcError::invalid_params("resources/read needs params.uri"))?;
+    if uri == crate::graph::URI {
+        return Ok(crate::graph::read(b));
+    }
     let rb = runbook_id_of(uri)
         .ok_or_else(|| RpcError::invalid_params(format!("Unknown resource URI: {uri}")))?;
     let version = match b

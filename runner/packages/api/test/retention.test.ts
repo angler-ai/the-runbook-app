@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { beginCall, reserveCall, settleCall, lookupCall } from '../src/ledger/assistant.ts';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -65,6 +67,45 @@ describe.skipIf(!hasTestDatabase)('runner retention (Postgres)', () => {
   afterEach(async () => {
     await db?.drop();
     if (dir) await rm(dir, { recursive: true, force: true });
+  });
+
+  it('archives assistant detail, preserves pending calls and accepts only exact retries after archival', async () => {
+    const ledger = db.pool('scheduler');
+    const api = db.pool('api');
+    const admin = db.admin();
+    await admin.query(`INSERT INTO groups(group_id,name,all_projects) VALUES ('g','group',true);
+      INSERT INTO runners(runner_id,group_id,name) VALUES ('r','g','runner')`);
+    const call = () => ({ group_id: 'g', call_id: randomUUID(),
+      caps: { org_day_usd: 20, org_month_usd: 20, user_day_usd: 20 } });
+    const [done, pending, unused] = [call(), call(), call()] as const;
+    for (const input of [done, pending, unused]) await beginCall(ledger, input, 'member');
+    const hold = async (id: string) => {
+      const result = await reserveCall(ledger, org, id, 1, 'anthropic', 'claude-opus-5-6', 'low', { max_output_tokens: 512 });
+      if (!('reservation_id' in result)) throw Error('expected reservation');
+      return result.reservation_id;
+    };
+    const charge = { reservation_id: await hold(done.call_id), actual_usd: 0.25,
+      usage: { input_tokens: 500, cached_tokens: 100, output_tokens: 50, cache_write_tokens: 200 } };
+    const reply = await settleCall(ledger, done.call_id, charge);
+    await settleCall(ledger, pending.call_id, { ...charge, reservation_id: await hold(pending.call_id), usage_pending: true });
+    await admin.query(`UPDATE assistant_calls SET created_at='2026-10-01';
+      UPDATE ledger_reservations SET created_at='2026-10-01',settled_at='2026-10-01';
+      UPDATE usage_events SET created_at='2026-10-01'`);
+    const totals = async () => (await api.query('SELECT sum(spent_usd) FROM ledger_buckets')).rows;
+    const before = await totals();
+    expect(await runRetention(api, store, org, config, now)).toBe(2);
+    expect((await ledger.query('SELECT call_id FROM assistant_calls')).rows).toEqual([{ call_id: pending.call_id }]);
+    expect(await lookupCall(ledger, pending.call_id)).toMatchObject({ final: false });
+    expect(await lookupCall(ledger, unused.call_id)).toMatchObject({ status: 'released', final: true });
+    for (const input of [done, unused]) await expect(beginCall(ledger, input, 'member')).rejects.toMatchObject({ status: 409 });
+    expect(await lookupCall(ledger, done.call_id)).toEqual({ ...reply, status: 'settled' });
+    expect(await settleCall(ledger, done.call_id, charge)).toEqual(reply);
+    await expect(settleCall(ledger, done.call_id, { ...charge, actual_usd: 0.11 })).rejects.toMatchObject({ status: 409 });
+    await expect(settleCall(ledger, done.call_id, { ...charge, usage: {} })).rejects.toMatchObject({ status: 409 });
+    await expect(settleCall(ledger, done.call_id, { ...charge, reservation_id: randomUUID() })).rejects.toMatchObject({ status: 403 });
+    expect(await totals()).toEqual(before);
+    expect((await api.query('SELECT count(*) FROM runner_archive_daily_usage')).rows[0].count).toBe('1');
+    expect(await runRetention(api, store, org, config, tomorrow)).toBe(0);
   });
 
   async function addTranscript(step = 'step', at = old, project = 'project') {

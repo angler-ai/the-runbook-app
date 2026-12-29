@@ -212,7 +212,9 @@ export function ApprovalPanel({
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-fg-muted">
         <span>Eligible: {eligibleText}</span>
         <span>·</span>
-        <span>Quorum: {approval.quorum}</span>
+        <span>
+          {approval.quorum} {approval.quorum === 1 ? 'approval' : 'approvals'} needed
+        </span>
         {approval.escalation_recipients?.length > 0 && (
           <>
             <span>·</span>

@@ -64,6 +64,13 @@ pub static ROUTES:&[Route]=&[
     route("step reassign","reassign_step","POST","/v1/step-runs/{step_run_id}/reassign","Reassign a step at its current revision. Agents need everyday actions enabled and cannot reassign approvals.",&["to","revision"],&["reason"]),
     route("run record-result","record_late_result","POST","/v1/step-runs/{step_run_id}/overrides","Amend a timed-out step without running it again. Human project admins.",&["reason","outputs"],&["summary","verdict"]),
     route("run test","test_runbook_draft","POST","/v1/runbooks/{runbook}/test-runs","Test a draft revision. A write-labelled agent host blocks the test before it starts. Agents need everyday actions enabled. Functions require the browser.",&["revision"],&["inputs","fields"]),
+    route("org assistant settings","get_assistant_settings","GET","/v1/orgs/{org}/assistant","Read assistant settings and the current ETag.",&[],&[]),
+    route("org assistant update","update_assistant_settings","PUT","/v1/orgs/{org}/assistant","Set assistant settings using the current ETag and a complete settings object.",&["file","etag"],&[]),
+    route("org assistant usage","get_assistant_usage","GET","/v1/orgs/{org}/assistant/usage","Read assistant spend by person for inclusive UTC dates.",&["from","to"],&[]),
+    route("org assistant list","list_assistant_conversations","GET","/v1/orgs/{org}/assistant/conversations","List your conversations.",&[],&[]),
+    route("org assistant create","create_assistant_conversation","POST","/v1/orgs/{org}/assistant/conversations","Start a private conversation.",&[],&[]),
+    route("org assistant get","get_assistant_conversation","GET","/v1/orgs/{org}/assistant/conversations/{id}","Read your conversation.",&[],&[]),
+    route("org assistant delete","delete_assistant_conversation","DELETE","/v1/orgs/{org}/assistant/conversations/{id}","Delete your conversation.",&[],&[]),
     route("org analytics summary","org_analytics","GET","/v1/orgs/{org}/analytics/summary","Summarize usage between dates (YYYY-MM-DD).", &["from","to"],FILTERS),
     route("org agent-actions","get_agent_actions","GET","/v1/orgs/{org}/agent-actions","Read whether sponsored agents can perform everyday actions. Only an owner can change this in the browser.",&[],&[]),
     route("org analytics series","org_analytics","GET","/v1/orgs/{org}/analytics/series","Group usage by day or month.",&["from","to","bucket"],&["tz","split","project","runbook","status","start_kind","runner_group","agent","model"]),
@@ -255,9 +262,10 @@ impl Route {
             "schedule pause" | "schedule resume" => {
                 body = json!({"runbook_id":a["runbook"],"trigger_id":a["trigger"],"paused":self.command=="schedule pause"})
             }
-            "org slack-app create" | "org slack-app update" | "sync propose" => {
-                body = a["file"].clone()
-            }
+            "org slack-app create"
+            | "org slack-app update"
+            | "sync propose"
+            | "org assistant update" => body = a["file"].clone(),
             _ => {}
         }
         if let Some(tag) = a["etag"].as_str() {

@@ -11,6 +11,7 @@ export const problem = (body: { status: number }) =>
   });
 
 export const handlers = [
+  http.get('*/v1/orgs/:org/assistant', () => HttpResponse.json({ enabled: false, model: null })),
   http.get('*/v1/projects/:p/git/status', () =>
     HttpResponse.json({
       active_proposals: { items: [], next_cursor: null },

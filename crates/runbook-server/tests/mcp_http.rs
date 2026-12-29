@@ -730,7 +730,11 @@ fn an_execution_token_acts_only_on_its_own_execution() {
                 json!({"jsonrpc": "2.0", "id": 4, "method": "resources/list"}),
             )
             .await;
-            assert_eq!(r.body["result"]["resources"], json!([]), "{}", r.text);
+            assert_eq!(r.body["result"]["resources"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                r.body["result"]["resources"][0]["uri"],
+                "ui://runbook/graph.html"
+            );
             let r = rpc(
                 &f.app,
                 &token_a,
@@ -1016,6 +1020,34 @@ fn credentials_see_only_what_rest_lets_them_see() {
                 .to_owned();
             let rb = uri.rsplit('/').next().unwrap().to_owned();
 
+            let app = rpc(
+                &f.app,
+                &f.owner,
+                json!({"jsonrpc":"2.0","id":10,"method":"resources/read",
+                       "params":{"uri":"ui://runbook/graph.html"}}),
+            )
+            .await;
+            assert_eq!(
+                app.body["result"]["contents"][0]["mimeType"],
+                "text/html;profile=mcp-app"
+            );
+            let version = rpc(
+                &f.app,
+                &f.owner,
+                tool(
+                    11,
+                    "get_runbook_version",
+                    json!({"runbook":rb,"version":"1","project":f.project}),
+                ),
+            )
+            .await;
+            assert!(version.body["result"].get("structuredContent").is_none());
+            assert_eq!(
+                version.body["result"]["_meta"]["therunbook.app/graph"]["version"], 1,
+                "{}",
+                version.text
+            );
+
             // An execution token reads no runbook and gets no prompt.
             let (_, token) = f.run(1).await;
             let r = rpc(
@@ -1051,7 +1083,11 @@ fn credentials_see_only_what_rest_lets_them_see() {
                 json!({"jsonrpc": "2.0", "id": 5, "method": "resources/list"}),
             )
             .await;
-            assert_eq!(r.body["result"]["resources"], json!([]), "{}", r.text);
+            assert_eq!(r.body["result"]["resources"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                r.body["result"]["resources"][0]["uri"],
+                "ui://runbook/graph.html"
+            );
 
             // Revoked and expired PATs of a real user are refused outright.
             let owner_user = {
@@ -1132,14 +1168,24 @@ fn credentials_see_only_what_rest_lets_them_see() {
                 json!({"jsonrpc": "2.0", "id": 7, "method": "resources/list"}),
             )
             .await;
-            assert_eq!(names(&all), ["mcp-run", "elsewhere"], "{}", all.text);
+            assert_eq!(
+                names(&all),
+                ["mcp-run", "elsewhere", "runbook_graph"],
+                "{}",
+                all.text
+            );
             let scoped = rpc(
                 &f.app,
                 &f.service,
                 json!({"jsonrpc": "2.0", "id": 8, "method": "resources/list"}),
             )
             .await;
-            assert_eq!(names(&scoped), ["mcp-run"], "{}", scoped.text);
+            assert_eq!(
+                names(&scoped),
+                ["mcp-run", "runbook_graph"],
+                "{}",
+                scoped.text
+            );
         })
     });
 }

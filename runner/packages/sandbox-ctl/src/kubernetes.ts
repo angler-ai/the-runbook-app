@@ -74,7 +74,8 @@ function admittedResources(pod: KubernetesPod) {
 }
 
 export class KubernetesSandboxBackend {
-  private readonly identities = new WeakMap<SandboxNetwork, Identity>();
+  // null means the API may have accepted the POST but returned no pod UID.
+  private readonly identities = new WeakMap<SandboxNetwork, Identity | null>();
 
   private readonly api: KubernetesApi;
   readonly image: string;
@@ -127,6 +128,7 @@ export class KubernetesSandboxBackend {
     let pending: KubernetesPod['status'];
     const template = podTemplate(name, id, claims, image, size, timeoutMs, { ...this.options, trustedImage: this.image }, fn);
     try {
+      this.identities.set(network, null);
       const created = await this.api.json<KubernetesPod>('POST', '', template, undefined, waiting);
       if (created.metadata.name !== name || !created.metadata.uid) throw unavailable();
       const identity = { name, uid: created.metadata.uid, annotations: template.metadata.annotations };
@@ -159,6 +161,8 @@ export class KubernetesSandboxBackend {
         await sleep(500, undefined, { signal: waiting });
       }
     } catch (error) {
+      if (this.identities.get(network) === null && error instanceof KubernetesApiError &&
+          error.status >= 400 && error.status < 500) this.identities.delete(network);
       const failure = deadline.aborted ? pendingReason(pending) : createFailure(error);
       await this.destroy(id, network).catch(() => undefined);
       if (error instanceof HttpError && !deadline.aborted) throw error;
@@ -220,6 +224,9 @@ export class KubernetesSandboxBackend {
 
   async destroy(id: string, network: SandboxNetwork): Promise<void> {
     const identity = this.identities.get(network);
+    // Orphan cleanup can discover the UID later. Until then we cannot
+    // confirm teardown or let another start spend this claim's hold.
+    if (identity === null) throw unavailable();
     if (!identity) return;
     if (identity.annotations['runbook.dev/sandbox-id'] !== id) throw unavailable();
     await this.removeAndConfirm(identity);

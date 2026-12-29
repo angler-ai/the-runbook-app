@@ -1,0 +1,21 @@
+import type { Schemas } from '../../api/client';
+
+export type AssistantSettings = Schemas['AssistantSettings'];
+export type SettingsView = Schemas['AssistantSettingsView'];
+export type Usage = Schemas['AssistantUsage'];
+export type Subject = Schemas['AssistantSubject'];
+export type NamedSubject = Schemas['AssistantMessageSubject'];
+export type PageContext = Schemas['AssistantContext'];
+export type Action = Schemas['AssistantAction'];
+export type Decision = Schemas['AssistantChoice'];
+export type Card = Schemas['AssistantCard'];
+export type Approval = Extract<Card, { kind: 'approval' }>;
+export type Block = Schemas['AssistantBlock'];
+export type Message = Schemas['AssistantMessage'];
+export type ConversationSummary = Schemas['AssistantSummary'];
+export type Conversation = Schemas['AssistantConversation'];
+export type ConversationList = Schemas['AssistantConversations'];
+export type Turn = Schemas['AssistantInput'] | { actionId: string; decision: Decision };
+export type CostEvent = Extract<Schemas['AssistantEvent'], { event: 'cost' }>['data'];
+export type EndReason = Schemas['AssistantReason'];
+export type AssistantCost = Pick<Schemas['AnalyticsPeriod'], 'assistant_usd'>;

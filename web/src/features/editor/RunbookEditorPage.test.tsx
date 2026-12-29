@@ -2,10 +2,11 @@
 // diagnostics replaced by the server's (F99), the 412 "changed elsewhere"
 // flow with both choices, idempotent publish retry, "unchanged" publish (D21),
 // publication refusals, and the read-only state.
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { queryKeys } from '../../api/query-keys';
 import { tokenStore } from '../../api/token-store';
 import { rememberEditorTab } from '../runbook/tabs';
 import { expectNoAxeViolations } from '../../test/axe';
@@ -57,6 +58,33 @@ beforeEach(() => {
 afterEach(() => tokenStore.clear());
 
 describe('runbook editor', () => {
+  it.each([false, true])(
+    'adopts an invalidated draft and its ETag only while clean (dirty: %s)',
+    async (dirty) => {
+      const data = state();
+      const match = vi.fn();
+      server.use(
+        ...editorHandlers(data),
+        http.patch('*/v1/runbooks/:rb/draft', ({ request }) => {
+          match(request.headers.get('if-match'));
+          return problem(412, 'draft.stale');
+        }),
+      );
+      rememberEditorTab('yaml');
+      const { client } = renderEditor(fakeCompiler(() => []));
+      expect(await yaml()).toHaveValue(SOURCE);
+      if (dirty) await edit(EDITED);
+      const updated = SOURCE + '  title: Confirmed\n';
+      data.draft = { source: updated, revision: 3 };
+      await act(async () => {
+        await client.invalidateQueries({ queryKey: queryKeys.runbookDraft(RB) });
+      });
+      expect(await yaml()).toHaveValue(dirty ? EDITED : updated);
+      await edit(EDITED + '  description: More\n');
+      await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+      await waitFor(() => expect(match).toHaveBeenCalledWith(etagOf(dirty ? 2 : 3)));
+    },
+  );
   it.each([
     [5, true],
     [7, false],

@@ -27,6 +27,7 @@ vi.mock('@tanstack/react-query', () => ({
 }));
 it('names each affected resource and links to its settings', () => {
   render(<RunnerNotices />);
+  expect(screen.getByRole('list').parentElement).toHaveClass('p-4');
   expect(screen.getByRole('link', { name: /Worker/ }).getAttribute('href')).toBe(
     '/runner/g/overview#runner-heartbeat',
   );

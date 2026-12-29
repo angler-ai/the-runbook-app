@@ -1407,6 +1407,7 @@ runbook org <COMMAND>
 
 **Commands**
 
+- [`assistant`](#runbook-org-assistant)
 - [`analytics`](#runbook-org-analytics)
 - [`agent-actions`](#runbook-org-agent-actions): Read whether sponsored agents can perform everyday actions. Only an owner can change this in the browser.
 - [`slack-app`](#runbook-org-slack-app)
@@ -1414,6 +1415,129 @@ runbook org <COMMAND>
 - [`git-publish-policy`](#runbook-org-git-publish-policy): Organization owners manage Git publish policy in the browser.
 - [`list`](#runbook-org-list): List the organizations this credential can see
 - [`security`](#runbook-org-security): Show the organization's sign-in security policy (owners only)
+
+### `runbook org assistant`
+
+```text
+runbook org assistant <COMMAND>
+```
+
+**Commands**
+
+- [`settings`](#runbook-org-assistant-settings): Read assistant settings and the current ETag.
+- [`update`](#runbook-org-assistant-update): Set assistant settings using the current ETag and a complete settings object.
+- [`usage`](#runbook-org-assistant-usage): Read assistant spend by person for inclusive UTC dates.
+- [`list`](#runbook-org-assistant-list): List your conversations.
+- [`create`](#runbook-org-assistant-create): Start a private conversation.
+- [`get`](#runbook-org-assistant-get): Read your conversation.
+- [`delete`](#runbook-org-assistant-delete): Delete your conversation.
+
+#### `runbook org assistant settings`
+
+Read assistant settings and the current ETag.
+
+```text
+runbook org assistant settings [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+
+#### `runbook org assistant update`
+
+Set assistant settings using the current ETag and a complete settings object.
+
+```text
+runbook org assistant update [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+- `--file <FILE>`: Local JSON request file Required.
+- `--etag <ETAG>`: Required.
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+#### `runbook org assistant usage`
+
+Read assistant spend by person for inclusive UTC dates.
+
+```text
+runbook org assistant usage [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+- `--from <FROM>`: Required.
+- `--to <TO>`: Required.
+
+#### `runbook org assistant list`
+
+List your conversations.
+
+```text
+runbook org assistant list [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+
+#### `runbook org assistant create`
+
+Start a private conversation.
+
+```text
+runbook org assistant create [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
+
+#### `runbook org assistant get`
+
+Read your conversation.
+
+```text
+runbook org assistant get <ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--org <ORG>`
+
+#### `runbook org assistant delete`
+
+Delete your conversation.
+
+```text
+runbook org assistant delete <ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `ID`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+- `--yes`: Confirm this change Required.
+- `--org <ORG>`
+- `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
 
 ### `runbook org analytics`
 

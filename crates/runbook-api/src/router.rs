@@ -185,6 +185,7 @@ impl<B: Backends> Router<B> {
                 "resource.not_found",
                 &r.request_id,
             ))),
+            Area::Assistant => Box::pin(b.assistant(self.config.clone(), r)),
             Area::Device => match &self.config.sign_in {
                 Some(_) => Box::pin(crate::device::handle(b, &self.config.discovery.origin, r)),
                 None => Box::pin(std::future::ready(Response::error(
@@ -368,6 +369,7 @@ pub enum Area {
     ExecutionAccess,
     Tokens,
     Analytics,
+    Assistant,
     OrgSecurity,
     Me,
     Schedules,
@@ -439,6 +441,10 @@ pub fn area(method: &str, path: &str, execution_bearer: bool) -> Area {
             && crate::directory::match_path(crate::mfa::OWNER_RESET, path).is_some())
     {
         Area::OrgSecurity
+    } else if runbook_model::assistant_api::ROUTES.iter().any(|route| {
+        route.method == method && crate::directory::match_path(route.path, path).is_some()
+    }) {
+        Area::Assistant
     } else if crate::analytics::recognizes(path) {
         Area::Analytics
     } else if crate::me::recognizes(path) {

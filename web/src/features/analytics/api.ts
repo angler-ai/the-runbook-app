@@ -1,3 +1,4 @@
+import type { AssistantCost } from '../assistant/types';
 import { useRunnerTitles } from '../runner/roots';
 import { useQuery } from '@tanstack/react-query';
 import { api, type Schemas } from '../../api/client';
@@ -5,10 +6,11 @@ import { useMe, type MeView } from '../../api/hooks';
 import type { operations } from '../../api/schema';
 import type { Bucket, Filters, Split } from './filters';
 
-export type Summary = Schemas['AnalyticsSummary'];
+type Totals = Schemas['AnalyticsSummary']['current'] & AssistantCost;
+export type Summary = Schemas['AnalyticsSummary'] & { current: Totals; previous: Totals };
 export type Series = Schemas['AnalyticsSeries'];
-export type Item = Schemas['AnalyticsItem'];
-export type Breakdown = Schemas['AnalyticsBreakdown'];
+export type Item = Schemas['AnalyticsItem'] & AssistantCost;
+export type Breakdown = Omit<Schemas['AnalyticsBreakdown'], 'items'> & { items: Item[] };
 type BreakdownQuery = operations['get_v1_orgs_org_analytics_breakdown']['parameters']['query'];
 
 export function canReadAnalytics(me?: MeView) {

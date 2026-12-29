@@ -60,6 +60,9 @@ export async function settleInTransaction(client: pg.PoolClient, request: Settle
     'SELECT * FROM ledger_reservations WHERE id = $1 FOR UPDATE', [request.reservation_id],
   );
   if (!reservation || (kind && reservation.kind !== kind)) throw new HttpError(404, 'ledger.not_found', 'reservation unavailable');
+  // Slotless assistant calls can only settle through their call-bound route.
+  if (capabilityHash !== undefined && reservation.step_run_id.startsWith('assistant:'))
+    throw new HttpError(403, 'ledger.reservation_denied', 'reservation unavailable');
   // Migration 0019 left old rows without a hash. Only the authenticated
   // caller for their reservation kind can use the legacy settlement.
   if (capabilityHash === null && reservation.capability_hash) {
@@ -140,8 +143,9 @@ export async function settleInTransaction(client: pg.PoolClient, request: Settle
     [request.reservation_id, dollars(actual), pending, dollars(overrun)],
   );
   if (reservation.kind !== 'admission') {
-    const project = buckets.find(({ level }) => level === 'project')?.key;
-    const agent = buckets.find(({ level }) => level === 'agent')?.key;
+    const assistant = buckets.some(b => b.level === 'assistant');
+    const project = assistant ? '' : buckets.find(({ level }) => level === 'project')?.key;
+    const agent = assistant ? '' : buckets.find(({ level }) => level === 'agent')?.key;
     await client.query(
       `INSERT INTO usage_events(step_run_id, group_id, runner_id, project_id, agent_id, kind,
         input_tokens, output_tokens, cached_tokens, cache_write_tokens, cost_usd, vcpu_seconds, gib_seconds, reservation_id)

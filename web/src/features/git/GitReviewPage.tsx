@@ -22,7 +22,15 @@ export function GitReviewPage() {
   return <Review key={project + '/' + batch} project={project} batch={batch} />;
 }
 
-function Review({ project, batch }: { project: string; batch: string }) {
+export function Review({
+  project,
+  batch,
+  inline = false,
+}: {
+  project: string;
+  batch: string;
+  inline?: boolean;
+}) {
   const { nameOf } = useDirectoryNames(true);
   const client = useQueryClient();
   const functionsAvailable = useFunctionsAvailable();
@@ -30,6 +38,7 @@ function Review({ project, batch }: { project: string; batch: string }) {
   const queryKey = queryKeys.gitReview(project, batch);
   const review = useQuery({
     queryKey,
+    refetchOnMount: inline ? 'always' : true,
     queryFn: async () => {
       const { data, response } = await api.GET('/v1/projects/{p}/git/reviews/{batch}', {
         params: { path },
@@ -84,6 +93,13 @@ function Review({ project, batch }: { project: string; batch: string }) {
     data?.view.can_decide &&
     summary?.state === 'pending' &&
     !(decide.error instanceof ApiError && decide.error.status === 403);
+  const incomplete =
+    inline &&
+    data &&
+    (data.view.bodies_expired ||
+      !data.etag ||
+      data.view.items.length !== summary?.item_count ||
+      review.isError);
   const disabled = !data?.etag || review.isFetching || review.isError || decide.isPending;
   const blockers = data?.view.blockers ?? [];
   const resubmit =
@@ -100,16 +116,18 @@ function Review({ project, batch }: { project: string; batch: string }) {
 
   return (
     <>
-      <PageHeader title="Review Git push" />
+      {!inline && <PageHeader title="Review Git push" />}
       <div className="grid gap-5 text-sm">
-        <Link
-          className="w-fit underline"
-          to="/p/$project/settings"
-          params={{ project }}
-          hash="git-status"
-        >
-          Git status
-        </Link>
+        {!inline && (
+          <Link
+            className="w-fit underline"
+            to="/p/$project/settings"
+            params={{ project }}
+            hash="git-status"
+          >
+            Git status
+          </Link>
+        )}
         {review.isPending ? <p role="status">Loading review…</p> : null}
         {review.isError ? (
           <p role="alert">
@@ -217,7 +235,17 @@ function Review({ project, batch }: { project: string; batch: string }) {
             {functionsAvailable && data.view.dependencies && !data.view.bodies_expired && (
               <GitFunctionDependencies project={project} dependencies={data.view.dependencies} />
             )}
-            {mayDecide ? (
+            {inline && summary.state === 'pending' && !mayDecide && (
+              <p>
+                A project editor or administrator with publishing access can decide this review.
+              </p>
+            )}
+            {incomplete && (
+              <p>
+                This card cannot show the complete review. Open the full page to check the batch.
+              </p>
+            )}
+            {mayDecide && !incomplete ? (
               <FramedCard title="Decide this batch" bodyClassName="grid gap-3 p-4">
                 <p>
                   Approval publishes all changes in the batch. Rejection keeps the current published

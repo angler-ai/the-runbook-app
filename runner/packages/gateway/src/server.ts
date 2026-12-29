@@ -1,3 +1,4 @@
+import { assistantReleaseId, CALL_ID } from '@runbook/runner-shared/contracts/assistant';
 import { randomUUID } from 'node:crypto';
 import { isCredentialPlaceholder, isVisibleAsciiToken } from '@runbook/runner-shared/credential-source';
 import { BODY_AUTH_CAPABILITY, bodyAuthPlacement, parseRequestPolicy } from '@runbook/runner-shared/request-policy';
@@ -46,7 +47,11 @@ export function createGatewayServer(options: Omit<ServerOptions, 'routes'>, stor
               DELIVERIES.includes(release.delivery) && object(release.binding) &&
               (release.binding.auth_placement !== undefined) === bodyAuth && validMaterial(release) &&
               typeof release.expires_at === 'string' &&
-              (release.step_run_id === `test:${release.release_id}`
+              (release.assistant !== undefined
+                ? !bodyAuth && release.delivery === 'model' && assistantReleaseId(release.step_run_id.slice(10)) === release.release_id &&
+                  release.step_run_id.startsWith('assistant:') && CALL_ID.test(release.step_run_id.slice(10)) &&
+                  release.claim_id === undefined && release.generation === undefined && release.runner_id === undefined
+                : release.step_run_id === `test:${release.release_id}`
                 ? !bodyAuth && release.claim_id === undefined && release.generation === undefined && release.runner_id === undefined
                 : id(release.claim_id) && id(release.runner_id) && Number.isSafeInteger(release.generation))) {
             try {

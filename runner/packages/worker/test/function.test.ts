@@ -93,6 +93,7 @@ describe('function startup failures', () => {
       return true;
     };
     const request = vi.fn(async (service: string, path: string, init?: { body?: { value?: unknown } }) => {
+      if (path.endsWith('/renew')) throw new InternalError(410, undefined, 'sandbox.retry_available');
       if (service === failAt && fail()) throw error;
       if (path === '/internal/functions') return { sandbox_id: sandboxIdForClaim(claims as never) };
       if (path.endsWith('/function')) return { exit_code: 0, stdout: '{"outputs":{}}', stderr: '' };
@@ -159,6 +160,12 @@ describe('function startup failures', () => {
     expect(refused.functionArtifact).toHaveBeenCalledOnce();
     expect(refused.result).toMatchObject({ function: { failure: 'execution_failed' },
       summary: 'execution_failed: The core refused the function\'s source and inputs (claim.moved).' });
+    for (const failure of [new InternalError(503, undefined, 'sandbox.image_missing'), new InternalError(429),
+      new InternalError(503, undefined, 'sandbox.unavailable', undefined, 'The cluster could not pull the sandbox image.')]) {
+      const run = await execute(failure, 'sandbox-ctl', 1);
+      expect(run.calls('sandbox-ctl')).toBe(1);
+      expect(run.result.status).toBe('failed');
+    }
     const quota = await execute(new InternalError(402, 'project', 'function_quota'), 'sandbox-ctl');
     expect(quota.request.mock.calls.filter(([, path]) => path === '/internal/functions')).toHaveLength(1);
     expect(quota.result).toMatchObject({ function: { failure: 'quota_exhausted' } });
@@ -166,6 +173,54 @@ describe('function startup failures', () => {
     expect(used.request.mock.calls.filter(([, path]) => path === '/internal/functions')).toHaveLength(1);
     expect(used.result).toMatchObject({ function: { failure: 'sandbox_unavailable' },
       summary: expect.stringContaining('(sandbox.compute_hold_used)') });
+  });
+
+  it('reports the original controller failure when a retry finds the hold in use', async () => {
+    const request = vi.fn().mockRejectedValueOnce(new InternalError(503, undefined, 'sandbox.unavailable'))
+      .mockRejectedValueOnce(new InternalError(410, undefined, 'sandbox.retry_available'))
+      .mockRejectedValueOnce(new InternalError(409, undefined, 'sandbox.compute_hold_used'));
+    const result = await executeFunction({
+      kind: 'function', signal: new AbortController().signal, capability: () => 'signed',
+      registerSandbox: vi.fn(), sandboxStarted: vi.fn(),
+    } as never, { ...claims, function: { ...claims.function, execution: { connections: {} } } } as never,
+    { request, functionArtifact: async () => ({ source, inputs: {}, input_schema: {}, output_schema: {}, operation: null }) } as never,
+    { redact: (value: string) => value } as never, noDelay);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(result.summary).toContain('(sandbox.unavailable)');
+    expect(result.summary).not.toContain('compute_hold_used');
+  });
+
+  it('checks a lost create response until connectivity returns and executes the function only once', async () => {
+    vi.useFakeTimers();
+    const calls: string[] = [];
+    const now = Date.now();
+    let id = '';
+    const request = async (_service: string, path: string) => {
+      calls.push(path);
+      if (path === '/internal/functions') throw new TypeError('connection reset during start');
+      if (path.endsWith('/renew')) {
+        if (Date.now() - now < 12_000) throw new TypeError('connection refused');
+        return;
+      }
+      if (path.endsWith('/function')) return { exit_code: 0, stdout: '{"outputs":{}}', stderr: '' };
+      throw new Error('unexpected request');
+    };
+    try {
+      const run = executeFunction({
+        kind: 'function', signal: new AbortController().signal, capability: () => 'signed',
+        registerSandbox: (value: string) => { id = value; }, sandboxStarted: vi.fn(),
+      } as never, { ...claims, function: { ...claims.function, deadline_ms: now + 120_000, execution: { connections: {} } } } as never,
+      { request, functionArtifact: async () => ({ source, inputs: {}, input_schema: {}, output_schema: {}, operation: null }) } as never,
+      { redact: (value: string) => value } as never);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await expect(run).resolves.toMatchObject({ status: 'succeeded' });
+      expect(calls[0]).toBe('/internal/functions');
+      expect(calls.length).toBeGreaterThan(4);
+      expect(calls.slice(1, -1).every(path => path === `/internal/sandboxes/${id}/renew`)).toBe(true);
+      expect(calls.at(-1)).toBe(`/internal/sandboxes/${id}/function`);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reports a sandbox lost while the function ran without retrying it', async () => {

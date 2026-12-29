@@ -422,6 +422,33 @@ fn stdio_and_remote_mcp_give_the_same_trace() {
             assert_eq!(a, b, "response {i} differs between stdio and HTTP");
         }
 
+        // Both transports serve the same self-contained app and feed it the
+        // same structured graph. No HTTPS link is offered on this HTTP stack.
+        let graph = |t: &mut dyn Transport| {
+            let page = t
+                .send(&request(
+                    13,
+                    "resources/read",
+                    json!({"uri": "ui://runbook/graph.html"}),
+                ))
+                .unwrap();
+            let html = page["result"]["contents"][0]["text"].as_str().unwrap();
+            assert!(html.contains("ui/initialize"));
+            let reply = t
+                .send(&tool(
+                    14,
+                    "get_runbook_version",
+                    json!({"project":"default", "runbook":"parity", "version":"1"}),
+                ))
+                .unwrap();
+            assert!(reply["result"].get("structuredContent").is_none());
+            let graph = &reply["result"]["_meta"]["therunbook.app/graph"];
+            assert_eq!(graph["nodes"][1]["needs"], json!(["check"]), "{reply}");
+            assert!(graph.get("href").is_none());
+            (html.to_owned(), graph.clone())
+        };
+        assert_eq!(graph(&mut stdio), graph(&mut http));
+
         // The research tools, once both runs exist: the same results, links
         // (the CLI's host is the server's origin) and documents.
         let exe = control(&over_stdio[2])["execution_id"]

@@ -97,7 +97,7 @@ export function modelRoute(config: Config, verifier: Pick<CapabilityVerifier, 'v
           onSecret: () => reportSecret(profile.credentialId),
           signal, availableMs, secrets, cacheWarm: promptCache.warm(cacheKey),
           async reserve(request) {
-            return await (await api('/internal/ledger/reserve', request, 402)).json() as
+            return await (await api('/internal/ledger/reserve', { ...request, capability:input.capability }, 402)).json() as
               ReserveResponse | ReserveRefused;
           },
           async settle(request) { await api('/internal/ledger/settle', { ...request, capability: input.capability }); },

@@ -447,7 +447,17 @@ impl AuthoringStore for PostgresAuthoringCatalog {
      for (_,id) in &archive {s.archive_git_in(c,id).await?;}
      runbook_core::authoring::sync_response(&ops,&published,&archive,branch,commit_sha)
     },
-    AuthoringCommand::Skill{version}=>{let version=s.record_skill_in(c,version).await?;let latest=s.is_latest_skill_in(c,&version).await?;StoredResponse{status:201,body:serde_json::json!(skill_view(version,latest)),etag:None}},
+    AuthoringCommand::Skill{version, expected_head}=>{
+        // Checked under the same project catalog lock as the insert.
+        if let Some(expected) = expected_head {
+            let head = c.query_opt("SELECT encode(hash,'hex') FROM runbook.skill_version
+                WHERE org_id=$1 AND project_id=$2 AND name=$3 ORDER BY seq DESC LIMIT 1",
+                &[&org,&s.scope.project_id.as_str(),&version.name]).await.map_err(db)?;
+            if expected != runbook_core::authoring::skill_tag(head.as_ref().map(|r|r.get(0))) {
+                return Err(StoreError::InvalidBatch("skill.head_changed"));
+            }
+        }
+        let version=s.record_skill_in(c,version).await?;let latest=s.is_latest_skill_in(c,&version).await?;StoredResponse{status:201,body:serde_json::json!(skill_view(version,latest)),etag:None}},
    };
    if self.fail.replace(false){return Err(StoreError::Backend("injected.authoring_before_replay"));}
    if let Some(r)=replay && response.status != 429 {

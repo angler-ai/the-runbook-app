@@ -416,3 +416,9 @@ select:not([multiple]):not([size]) {
     @apply stacked-table;
   }
 }
+
+/* Keep complete diff lines legible in the narrow conversation sheet. */
+[data-assistant] [data-slot='diff-line'] {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

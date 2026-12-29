@@ -11,6 +11,7 @@ const sources: Record<NonNullable<Filters['start_kind']>[number], string> = {
   other: 'Other',
 };
 export function valueLabel(field: string, key: string, fallback = key) {
+  if (field === 'project' && !key) return 'No project';
   if (field === 'status') {
     const status = choices.status.find((choice) => choice === key);
     if (status) return statusLabel(status);

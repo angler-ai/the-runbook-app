@@ -46,11 +46,11 @@ describe('public routes', () => {
     ]) {
       expect(keys.has(want), want).toBe(true);
     }
-    // No route twice; reads need runner:read, writes runner:admin; SSE only on transcripts.
+    // No route twice; reads need runner:read, writes runner:admin; SSE only on transcripts and assistant streams.
     expect(keys.size).toBe(doc.routes.length);
     for (const r of doc.routes) {
       expect(r.scope).toBe(r.method === 'GET' ? 'runner:read' : 'runner:admin');
-      expect(Boolean(r.sse)).toBe(r.path === '/runner/v1/transcripts/{step_run_id}');
+      expect(Boolean(r.sse)).toBe(r.path === '/runner/v1/transcripts/{step_run_id}' || r.path === '/runner/v1/assistant/stream');
     }
     // The secret route takes a sealed blob; nothing ever reads a secret back.
     expect(PUBLIC_ROUTES.some((r) => r.method === 'GET' && r.path.includes('/secrets'))).toBe(false);

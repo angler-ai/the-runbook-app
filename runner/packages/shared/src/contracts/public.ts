@@ -16,7 +16,7 @@ export interface PublicRoute {
   scope: 'runner:read' | 'runner:admin';
   sensitive: boolean;
   mfa_reason: string;
-  /** The response may be `text/event-stream` (only the transcript route). */
+  /** The response may be `text/event-stream`. */
   sse?: true;
   mfa_proposal?: true;
   /** Inert until protocol negotiation. Never use to bypass legacy MFA. */
@@ -130,6 +130,9 @@ function expand(resource: Resource): PublicRoute[] {
 
 /** Every route of the runner's public API, in a stable order. */
 export const PUBLIC_ROUTES: readonly PublicRoute[] = [
+  { ...route('POST', '/assistant/stream', READ, true), core_only: true },
+  { ...route('GET', '/assistant/calls/{call_id}', READ), core_only: true },
+  { ...route('POST', '/assistant/check', READ), core_only: true },
   ...RESOURCES.slice(0, 5).flatMap(expand),
   { ...route('POST', '/oauth/callback/{credential_id}', { sensitive: false, mfa_reason: 'Completes a browser authorization after step-up at connect' }), core_only: true },
   route('GET', '/ingest-key', READ),

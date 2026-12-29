@@ -175,6 +175,20 @@ describe('runner list', () => {
     RUNNER_TOKEN_ANTHROPIC_SANDBOX_API: token('anthropic-sandbox-api'),
   });
 
+  it('uses a distinct API-to-gateway credential on the private gateway address', () => {
+    const api = loadConfig('api', { ...twoRunners(), RUNNER_DECISION_GATEWAY_URL: 'https://gateway:8092' });
+    const gateway = loadConfig('gateway', {
+      RUNNER_ROLE: 'gateway', CORE_URL: 'https://core:8443', API_URL: 'https://api:8090',
+      RUNNER_ALLOWED_RUNNER_IDS: 'runner', RUNNER_TOKEN_GATEWAY_API: token('gateway-api'),
+      RUNNER_TOKEN_VAULT_GATEWAY: token('a'), RUNNER_TOKEN_WORKER_GATEWAY: token('b'),
+      RUNNER_TOKEN_SANDBOXCTL_GATEWAY: token('c'),
+    });
+    expect(api.urls.gateway).toBe('https://gateway:8092');
+    expect(api.outboundTokens.gateway).toBeTruthy();
+    expect(api.outboundTokens.gateway).toBe(gateway.inboundTokens.api);
+    expect(api.outboundTokens.gateway).not.toBe(gateway.outboundTokens.api);
+  });
+
   it('runners_from_json', () => {
     const config = loadConfig('api', twoRunners());
     expect(config.runners).toEqual([native, anthropic]);

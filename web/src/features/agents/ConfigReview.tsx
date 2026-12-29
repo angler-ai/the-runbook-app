@@ -126,18 +126,20 @@ function Values({ before, after }: { before: Row; after: Row }) {
   );
 }
 export function ConfigReview({
+  inline = false,
   item,
   status,
   proposer,
   sponsor,
 }: {
+  inline?: boolean;
   item: Proposal;
   status: RunnerStatus;
   proposer: string;
   sponsor?: string;
 }) {
   const hash = useLocation({ select: (loc) => loc.hash });
-  const [open, setOpen] = useState(hash === item.id);
+  const [open, setOpen] = useState(inline || hash === item.id);
   const path = '/proposals/' + item.id;
   const query = useQuery({ ...runnerQueryOptions<Detail>(status, path, open), gcTime: 0 });
   const decision = useRunnerMutation(status);
@@ -169,7 +171,7 @@ export function ConfigReview({
   }
   return (
     <details
-      id={item.id}
+      id={inline ? undefined : item.id}
       open={open}
       onToggle={(e) => setOpen(e.currentTarget.open)}
       className="min-w-48 max-w-3xl whitespace-normal"
@@ -225,7 +227,11 @@ export function ConfigReview({
                     <Button
                       key={action}
                       variant={action === 'approve' ? 'primary' : 'secondary'}
-                      disabled={decision.isPending || !!message}
+                      disabled={
+                        decision.isPending ||
+                        !!message ||
+                        (inline && (query.isError || query.isFetching))
+                      }
                       onClick={() => void decide(action)}
                     >
                       {sentenceCase(action)}

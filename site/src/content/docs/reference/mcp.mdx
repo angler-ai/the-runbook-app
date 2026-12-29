@@ -26,6 +26,7 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`clear_project_vars`](#clear_project_vars) | Remove all project variables at the given revision. |
 | [`connect_runner_credential`](#connect_runner_credential) | OAuth connect requires a browser. This tool returns the available human handoff. |
 | [`continue_execution`](#continue_execution) | Continue from the previewed source sequence. |
+| [`create_assistant_conversation`](#create_assistant_conversation) | Start a private conversation. |
 | [`create_execution_credential`](#create_execution_credential) | Give a person the CLI command and page for private setup. |
 | [`create_invitation`](#create_invitation) | Invite by email as an organization admin. Reuse the same key on retry. |
 | [`create_project`](#create_project) | Create a project as an organization owner or admin. Sponsored agents need everyday actions enabled and an organization-wide credential. |
@@ -44,6 +45,7 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`create_user`](#create_user) | Create a user as an organization admin. |
 | [`create_webhook`](#create_webhook) | Give a person the CLI command and page for private setup. |
 | [`decide`](#decide) | Decide an approval step you are eligible to decide. CLI: runbook step decide &#60;sr&#62; --option &#60;id&#62; --session &#60;id&#62; --agent-name &#60;name&#62; --json. |
+| [`delete_assistant_conversation`](#delete_assistant_conversation) | Delete your conversation. |
 | [`delete_project_var`](#delete_project_var) | Remove one project variable. Project admins. |
 | [`delete_runner_agent`](#delete_runner_agent) | Archive a runner agent. On review-enabled runners a person must do this in Agents. Requires runner:admin and project admin. |
 | [`delete_runner_credential`](#delete_runner_credential) | Delete a runner credential at its ETag. |
@@ -60,6 +62,9 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`function_capacity`](#function_capacity) | Organization admins manage capacity in the browser. |
 | [`get_agent_actions`](#get_agent_actions) | Read whether sponsored agents can perform everyday actions. Only an owner can change this in the browser. |
 | [`get_archived_run`](#get_archived_run) | Read an archived run. |
+| [`get_assistant_conversation`](#get_assistant_conversation) | Read your conversation. |
+| [`get_assistant_settings`](#get_assistant_settings) | Read assistant settings and the current ETag. |
+| [`get_assistant_usage`](#get_assistant_usage) | Read assistant spend by person for inclusive UTC dates. |
 | [`get_execution`](#get_execution) | Execution status, result, progress and the resume brief (completed work, approval decisions and comments, ready steps). approval_agents lists approvals a runner agent may decide and its state (may_decide, reviewing, abstained, decided); eligible people can decide first. The data block includes url (API) and web_url (run page). Recorded values are returned inside a RUNBOOK DATA block. CLI: runbook run get &#60;exe&#62; --json. |
 | [`get_execution_evidence`](#get_execution_evidence) | Read one evidence record by evidence_id. Download links stay private. |
 | [`get_execution_report`](#get_execution_report) | Read an execution's report: its sections, outputs and verdicts. Needs executions:read. |
@@ -104,7 +109,7 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`get_runner_transcript`](#get_runner_transcript) | Read transcript rows. Resume after the last seq. |
 | [`get_runner_usage`](#get_runner_usage) | Read model and compute usage for a day or month, grouped by level. Requires runner:read; org admins see all, others their projects. |
 | [`get_runner_vault_conflicts`](#get_runner_vault_conflicts) | Check a runbook's vault selection for a project: names the project can't use, and MCP server URLs or secret names held by two selected vaults. Requires runner:read. |
-| [`get_skill`](#get_skill) | Read one skill version by its hash: description, files and usages. Needs skills:read. Uploading a skill is done with the CLI from a folder. |
+| [`get_skill`](#get_skill) | Read one skill version by its hash: description, files and usages. Needs skills:read. Set files to true to include base64 file contents for editing with push_skill. |
 | [`get_skill_file`](#get_skill_file) | One file of a pinned skill of the step you claimed, by relative path. If the step pins multiple skills, pass skill (its alias or hash hex) to select which skill; defaults to the first. CLI: runbook step skill-file &#60;sr&#62; &#60;path&#62; [--skill &#60;s\|hash&#62;]. |
 | [`get_slack_app`](#get_slack_app) | Read Slack app settings. |
 | [`get_slack_manifest`](#get_slack_manifest) | Read a Slack app manifest. |
@@ -117,6 +122,7 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`label_runner_credential`](#label_runner_credential) | Change a credential label through the vault. Agent changes may require review. Requires runner:admin. |
 | [`label_runner_mcp_tools`](#label_runner_mcp_tools) | Replace the tool labels for an MCP server. Requires runner:admin. |
 | [`link_runner_vault`](#link_runner_vault) | Link a vault made in the Claude Console, name it and share it with projects. A linked vault can't be named default (each project's own vault). Runbook keeps its metadata only and never edits it; link it again to refresh that metadata. Requires a human org owner with runner:admin. |
+| [`list_assistant_conversations`](#list_assistant_conversations) | List your conversations. |
 | [`list_execution_evidence`](#list_execution_evidence) | List an execution's evidence files with their step run, type, size and state. Needs executions:read. |
 | [`list_function_invocations`](#list_function_invocations) | List webhook function invocations and their delivery outcomes. Needs webhooks:manage. |
 | [`list_function_receipts`](#list_function_receipts) | Read receipts. Pass next_cursor as cursor for more. |
@@ -225,6 +231,7 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`test_slack_app`](#test_slack_app) | Open Organization settings to manage Slack apps in the browser. |
 | [`test_webhook`](#test_webhook) | Send a webhook.test event to a subscription. Needs webhooks:manage. |
 | [`unlink_runner_vault`](#unlink_runner_vault) | Unlink a linked Console vault. Runbook forgets it; nothing at Anthropic changes. Requires a human org owner with runner:admin. |
+| [`update_assistant_settings`](#update_assistant_settings) | Set assistant settings using the current ETag and a complete settings object. |
 | [`update_checklist`](#update_checklist) | Set the step's checklist: the listed item titles are complete, the rest open. CLI: runbook step checklist &#60;sr&#62; --tick &#60;title&#62; --json. |
 | [`update_fields`](#update_fields) | Set custom fields on an execution. CLI: runbook run fields set &#60;exe&#62; k=v --json. |
 | [`update_memory`](#update_memory) | Correct a live memory entry you read (from get_step or search_memory) when it is wrong or out of date: pass its memory_id and the revision you read, and only the fields to change. Pass step_run_id of the step you claim: a run edits only under its claim, and each edit counts toward the run's 20 memory writes. A changed entry is refused (read it again); an entry a person locked is refused (memory.locked: leave it and say so in your summary); agents together edit one entry at most 20 times a day (memory.edit_limit); never set an expiry to hide an entry. Agents edit only; they never accept, reject or archive, and people can restore any revision. Same rules as save_memory: one durable fact, never secrets or per-run data. CLI: runbook memory edit &#60;mem&#62; --revision &#60;n&#62; --json. |
@@ -392,6 +399,17 @@ Hints: destructive.
 | `execution_id` | string | yes |  |
 | `idempotency_key` | string |  |  |
 | `source_sequence` | integer | yes |  |
+
+### `create_assistant_conversation`
+
+Start a private conversation.
+
+Hints: destructive.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `idempotency_key` | string |  |  |
+| `org_id` | string |  |  |
 
 ### `create_execution_credential`
 
@@ -570,6 +588,18 @@ Decide an approval step you are eligible to decide. CLI: runbook step decide &#6
 | `session_id` | string | yes | Your agent session ID |
 | `step_run_id` | string | yes | Step run ID (sr_…) |
 
+### `delete_assistant_conversation`
+
+Delete your conversation.
+
+Hints: destructive.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | string | yes |  |
+| `idempotency_key` | string |  |  |
+| `org_id` | string |  |  |
+
 ### `delete_project_var`
 
 Remove one project variable. Project admins.
@@ -738,6 +768,39 @@ Hints: read-only.
 | Argument | Type | Required | Description |
 | --- | --- | --- | --- |
 | `execution_id` | string | yes |  |
+
+### `get_assistant_conversation`
+
+Read your conversation.
+
+Hints: read-only.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | string | yes |  |
+| `org_id` | string |  |  |
+
+### `get_assistant_settings`
+
+Read assistant settings and the current ETag.
+
+Hints: read-only.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `org_id` | string |  |  |
+
+### `get_assistant_usage`
+
+Read assistant spend by person for inclusive UTC dates.
+
+Hints: read-only.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `from` | string | yes |  |
+| `org_id` | string |  |  |
+| `to` | string | yes |  |
 
 ### `get_execution`
 
@@ -1234,12 +1297,13 @@ Hints: read-only.
 
 ### `get_skill`
 
-Read one skill version by its hash: description, files and usages. Needs skills:read. Uploading a skill is done with the CLI from a folder.
+Read one skill version by its hash: description, files and usages. Needs skills:read. Set files to true to include base64 file contents for editing with push_skill.
 
 Hints: read-only.
 
 | Argument | Type | Required | Description |
 | --- | --- | --- | --- |
+| `files` | boolean |  |  |
 | `hash` | string | yes | Skill version hash from list_skills |
 | `project` | string | yes | Project ID or slug |
 
@@ -1369,6 +1433,16 @@ Link a vault made in the Claude Console, name it and share it with projects. A l
 | `projects` | array of string | yes | Full list of the projects that may use the vault |
 | `provider_id` | string | yes | Claude API or Claude on Google Cloud provider ID |
 | `vault_id` | string | yes | Anthropic vault ID (vlt_…) |
+
+### `list_assistant_conversations`
+
+List your conversations.
+
+Hints: read-only.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `org_id` | string |  |  |
 
 ### `list_execution_evidence`
 
@@ -2588,6 +2662,19 @@ Hints: destructive.
 | --- | --- | --- | --- |
 | `install_id` | string | yes | Runner install ID from runner_status |
 | `vault_id` | string | yes | Anthropic vault ID (vlt_…) |
+
+### `update_assistant_settings`
+
+Set assistant settings using the current ETag and a complete settings object.
+
+Hints: destructive.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `change` | object | yes |  |
+| `etag` | string | yes |  |
+| `idempotency_key` | string |  |  |
+| `org_id` | string |  |  |
 
 ### `update_checklist`
 

@@ -5,7 +5,7 @@ import type { EnvironmentBudgets } from '@runbook/runner-shared/contracts/enviro
 import type pg from 'pg';
 import type { CapabilityVerifier } from '@runbook/runner-shared/capability';
 import { HttpError, type Route } from '@runbook/runner-shared/http';
-import type { ReserveRefused, ReserveRequest, SettleRequest } from '@runbook/runner-shared/contracts/internal';
+import type { ReserveRefused, ReserveRequest, ReserveWireRequest, SettleRequest } from '@runbook/runner-shared/contracts/internal';
 import { withTransaction } from '@runbook/runner-shared/db';
 import { budgetBlock } from '../scheduler/admission.ts';
 import { CapExceeded, tryReserve } from './reserve.ts';
@@ -34,9 +34,12 @@ export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId:
     // The Anthropic coordinator holds each session's budget as a model reservation (design §6.1).
     { method: 'POST', path: '/internal/ledger/reserve', callers: ['gateway', 'sandbox-ctl', 'anthropic'],
       async handle({ body, caller, runnerId }) {
-        const request = body as ReserveRequest | undefined;
+        const input = body as ReserveWireRequest | undefined;
+        const request: ReserveRequest | undefined = input?.kind === 'compute_retry'
+          ? { ...input, kind: 'compute', exclusive_compute: true } : input;
         if (!request || typeof request.capability !== 'string' || typeof request.amount_usd !== 'number' ||
             (request.kind !== 'model' && request.kind !== 'compute') ||
+            (request.exclusive_compute !== undefined && (request.kind !== 'compute' || request.exclusive_compute !== true)) ||
             (request.concurrent_upper_usd !== undefined && (request.kind !== 'model' ||
               !Number.isFinite(request.concurrent_upper_usd) || request.concurrent_upper_usd < request.amount_usd)) ||
             (request.minimum_usd !== undefined && (request.kind !== 'model' ||
@@ -97,21 +100,23 @@ export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId:
             if (!context?.execution_id || context.max_cost_usd === null) {
               throw new HttpError(403, 'ledger.slot_unavailable', 'active reservation context unavailable');
             }
-            if (claims.function) {
-              // Serialized with other budget reservations. A claim generation
-              // has one compute hold, even if create is retried after a crash:
-              // the same capability gets that hold back, anything else a conflict.
-              // A hold sandbox-ctl released because its sandbox never started
-              // does not count, so a retried creation takes a fresh one.
+            if (claims.function || request.exclusive_compute) {
+              // The slot row lock serializes competing starts. A replacement
+              // controller has lost its live map, so even the same capability
+              // must not launch again against a previous controller's hold.
+              // A confirmed unused hold is released and permits a fresh start.
               const { rows: [existing] } = await client.query<{ id: string; status: string; capability_hash: Buffer | null }>(
                 `SELECT id, status, capability_hash FROM ledger_reservations
                  WHERE slot_id=$1 AND kind='compute' AND status <> 'released' ORDER BY created_at, id LIMIT 1`, [context.slot_id]);
               if (existing) {
-                if (existing.status === 'reserved' && existing.capability_hash?.equals(capabilityHash)) {
+                // Preserve the legacy function reservation replay contract.
+                if (!request.exclusive_compute && existing.status === 'reserved' && existing.capability_hash?.equals(capabilityHash)) {
                   return { reservation_id: existing.id };
                 }
                 throw new HttpError(409, 'ledger.compute_hold_used', 'this claim already used its compute hold');
               }
+            }
+            if (claims.function) {
               const { rows: [usage] } = await client.query<{ starts: number; seconds: number }>(
                 `SELECT count(*)::int AS starts,
                    coalesce(sum(CASE WHEN u.vcpu_seconds > 0 THEN u.vcpu_seconds
@@ -192,7 +197,7 @@ export function ledgerRoutes(pool: pg.Pool, verifier: CapabilityVerifier, orgId:
         );
         const remaining = claims.step_deadline_ms == null ? Infinity : claims.step_deadline_ms - Date.now();
         if (remaining <= 0 || !row || typeof row.timeout_s !== 'number') throw new HttpError(403, 'ledger.compute_unavailable', 'compute context unavailable');
-        return { body: { vcpu_per_second_usd: row.compute_rate.vcpu_per_second_usd ?? 0,
+        return { body: { exclusive_compute: true, vcpu_per_second_usd: row.compute_rate.vcpu_per_second_usd ?? 0,
           gib_per_second_usd: row.compute_rate.gib_per_second_usd ?? 0, timeout_s: Math.min(row.timeout_s, (claims.timeout_ms ?? Infinity) / 1000, remaining / 1000) } };
       } },
     { method: 'POST', path: '/internal/compute/probe-alert', callers: ['sandbox-ctl'],

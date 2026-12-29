@@ -1,3 +1,5 @@
+import { Sparkles } from 'lucide-react';
+import { AssistantSettingsTab } from '../assistant/AssistantSettingsTab';
 import { AgentActions } from './AgentActions';
 import { OrganizationAudit, type AuditFilters } from './OrganizationAudit';
 import { Offboarding } from './Offboarding';
@@ -98,6 +100,7 @@ export function OrganizationAdminPage({
     'members',
     'projects',
     'runners',
+    'assistant',
     'slack-apps',
     'teams',
     'tokens',
@@ -325,7 +328,7 @@ export function OrganizationAdminPage({
         </div>
       )}
       <Tabs value={tab} onValueChange={setTab} className="gap-6">
-        <TabsList className="mb-1 flex-wrap gap-y-0 max-sm:gap-x-4">
+        <TabsList className="mb-1 flex-wrap gap-x-3.5 gap-y-0">
           <TabsTrigger value="members" className="gap-2">
             <Users className="size-4" />
             <span>Members & Invitations</span>
@@ -349,6 +352,10 @@ export function OrganizationAdminPage({
               <span>Runners</span>
             </TabsTrigger>
           ) : null}
+          <TabsTrigger value="assistant" className="gap-2">
+            <Sparkles className="size-4" aria-hidden />
+            Assistant
+          </TabsTrigger>
           {analytics && (
             <TabsTrigger ref={analyticsTrigger} value="analytics" className="gap-2">
               <ChartColumn className="size-4" />
@@ -399,6 +406,11 @@ export function OrganizationAdminPage({
           </TabsContent>
         )}
 
+        {orgId && (
+          <TabsContent value="assistant" className="pt-3">
+            <AssistantSettingsTab key={orgId} org={orgId} />
+          </TabsContent>
+        )}
         {analytics && me.data && (
           <TabsContent value="analytics" className="pt-3">
             <AnalyticsTab

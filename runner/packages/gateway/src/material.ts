@@ -197,7 +197,7 @@ export class MaterialStore {
     if (!this.active(claims)) return releases;
     for (const id of this.steps.get(claims.sub) ?? []) {
       const release = this.get(id);
-      if (release && release.claim_id === claims.claim_id && release.generation === claims.generation &&
+      if (release && !release.assistant && release.claim_id === claims.claim_id && release.generation === claims.generation &&
           release.runner_id === claims.runner_id) releases.push(release);
     }
     return releases;

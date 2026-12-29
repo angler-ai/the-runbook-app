@@ -11,7 +11,7 @@ import type { UserAssertionClaims } from '@runbook/runner-shared/contracts/core'
 
 it('accounts for every write without changing the legacy MFA allow-list', () => {
   const writes = publicRoutesDocument().routes.filter(r => r.method !== 'GET');
-  expect(writes).toHaveLength(45);
+  expect(writes).toHaveLength(47);
   const expected = new Set([
     ...['groups', 'providers', 'profiles', 'mcp-servers', 'credentials', 'environments',
       'projects/{project_id}/agents'].flatMap(base => ['POST ' + base, 'PATCH ' + base + '/{}']),

@@ -24,7 +24,17 @@ import { toPath } from '../builder/model';
 // its own URL. Publishing stays a separate action (runbooks:publish).
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { StartRunDialog } from '../start/StartRunDialog';
 import { useMyProjectRole } from '../execution/hooks';
 import { ApiError, apiRuntime, newActionId, type Schemas } from '../../api/client';
@@ -1075,6 +1085,40 @@ function EditorSession({
     publishAction.current = null;
     unconfirmed.current = [];
   }
+
+  // An explicit invalidation (for example, confirming an assistant edit)
+  // may bring a newer draft into this session. Never advance an author's
+  // ETag underneath local edits or an open review.
+  const receiveDraft = useEffectEvent((fresh: LoadedDraft) => {
+    if (
+      isNew ||
+      gitManaged ||
+      dirty ||
+      busy ||
+      conflict ||
+      review ||
+      reviewingFunctions ||
+      fresh.draft.revision <= base.revision
+    )
+      return;
+    adopt(fresh, fresh.draft.source);
+    setNotice({ tone: 'status', text: `Loaded revision ${fresh.draft.revision} from the server.` });
+  });
+  useEffect(() => {
+    if (!runbookId) return;
+    const cache = queryClient.getQueryCache();
+    const draft = cache.find<LoadedDraft>({ queryKey: queryKeys.runbookDraft(runbookId) });
+    if (!draft) return;
+    return cache.subscribe((event) => {
+      if (
+        event.type === 'updated' &&
+        event.query === draft &&
+        event.action.type === 'success' &&
+        draft.state.data
+      )
+        receiveDraft(draft.state.data);
+    });
+  }, [queryClient, runbookId]);
 
   async function reload() {
     setBusy('reload');
