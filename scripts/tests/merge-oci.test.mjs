@@ -39,6 +39,8 @@ test('merge both native OCI images with their original attestation descriptors a
   const merge = (arm) => execFileSync('python3', [fileURLToPath(new URL('../release/merge-oci.py', import.meta.url)),
     join(dir, 'amd64.tar'), join(dir, arm + '.tar'), out], { stdio: 'pipe' });
   merge('arm64');
+  // skopeo can't unpack the archive without root when these are missing.
+  assert.deepEqual(execFileSync('tar', ['-tf', out], { encoding: 'utf8' }).split('\n').slice(0, 2), ['blobs/', 'blobs/sha256/']);
   const read = (name) => execFileSync('tar', ['-xOf', out, name]);
   const blob = (digest) => {
     const bytes = read(digest.replace('sha256:', 'blobs/sha256/'));

@@ -209,13 +209,16 @@ export function releaseNotesSection(root, version, { required = false } = {}) {
   return body ? `### Operator notes\n\n${body.replace(/^### /gm, '#### ')}` : null;
 }
 
+/** Tags whose release never published: nobody runs them, so notes compare with the one before. */
+const UNPUBLISHED = new Set(['v0.7.1']);
+
 /** The release notes for `tag` (Markdown). */
 export function notes(tag, { root = REPO } = {}) {
   const v = semver(tag);
   const version = v.join('.');
   const tags = git(root, ['tag', '-l', 'v*']).split('\n').filter((t) => semver(t));
   const previous = tags
-    .filter((t) => cmp(semver(t), v) < 0)
+    .filter((t) => cmp(semver(t), v) < 0 && !UNPUBLISHED.has(t))
     .sort((a, b) => cmp(semver(a), semver(b)))
     .at(-1);
   const heads = schema(root);
