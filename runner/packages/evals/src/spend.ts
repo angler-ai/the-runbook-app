@@ -13,10 +13,10 @@ import type { Task } from './tasks.ts';
 import { runOneArchive, runOneCosts, runOneSource } from './run-one-costs.ts';
 
 const profileRows = {
-  // Current models and list prices per million tokens (2026-11). Haiku 5.5's
+  // Current models and list prices per million tokens (2026-12). Haiku 5.5's
   // price is for prompts up to 100K tokens ($0.50 / $2.50 beyond).
   cheap: ['claude-haiku-5-5', 0.1, 0.5],
-  default: ['claude-sonnet-5-5', 2, 10],
+  default: ['claude-sonnet-5-6', 2, 10],
   deep: ['claude-opus-5-6', 4, 20],
 } as const;
 export type ProfileId = keyof typeof profileRows;

@@ -124,6 +124,14 @@ pub trait Backends: Clone {
         id: &str,
     ) -> impl Future<Output = Result<Option<OrganizationId>, runbook_core::StoreError>>;
     fn wake_slack(&self) {}
+    /// Best effort, nonblocking handoff after signature and workspace checks.
+    fn slack_card(
+        &self,
+        _app: &runbook_core::slack_apps::SlackAppRecord,
+        _token: String,
+        _event: &serde_json::Value,
+    ) {
+    }
     type SlackApps: runbook_core::slack_apps::SlackAppStore;
     fn slack_apps(&self, org: &OrganizationId) -> Self::SlackApps;
     /// NOTIFY1: email preferences and the outbox.

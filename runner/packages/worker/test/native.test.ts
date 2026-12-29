@@ -548,3 +548,35 @@ it('decision mode records a deliberate abstention', async () => {
   const result = await runNativeAgent({ ...input(fake.model), decisionOptions: ['ship', 'hold'] });
   expect(result).toMatchObject({ status: 'blocked', decision: { reason: 'No canary sample.' } });
 });
+
+it.each(['claude-sonnet-5-6', 'claude-opus-5-6'])('discards and retries failed schema enforcement on %s', async (model) => {
+  const { claudeSettings } = await import('@runbook/runner-shared/claude-settings');
+  const settings = claudeSettings('anthropic', model, 'default');
+  const failure = [submit([], true), finish('schema_enforcement_failed')];
+  const fake = driver([failure, [submit([], true), finish()]]);
+  expect((await runNativeAgent({ ...input(fake.model), ...settings })).status).toBe('succeeded');
+  expect(fake.calls).toHaveLength(2);
+  expect(fake.calls.every(c => c.toolChoice === undefined)).toBe(true);
+  const exhausted = driver([failure, failure, failure]);
+  expect((await runNativeAgent({ ...input(exhausted.model), ...settings })).summary).toBe('schema_enforcement_failed');
+});
+
+it('shares the final turn allowance with one schema retry after the work budget runs out', async () => {
+  const failure = [submit([], true), finish('schema_enforcement_failed')];
+  for (const retry of [true, false]) {
+    const fake = driver([[finish('max_tokens')], failure, retry ? [submit([], true), finish()] : failure]);
+    const options = input(fake.model);
+    const result = await runNativeAgent({ ...options, anthropic: true, limits: { ...options.limits, maxTokens: 5 } });
+    expect(result.summary).toBe(retry ? 'done' : 'max_tokens');
+    expect(fake.calls.map(c => c.maxOutputTokens)).toEqual([5, 4096, 4091]);
+  }
+});
+
+it('keeps the original stop reason when a rejected final turn spends its allowance', async () => {
+  const fake = driver([[{ type: 'finish', finishReason: { raw: 'schema_enforcement_failed', unified: 'stop' },
+    usage: { ...usage, outputTokens: { ...usage.outputTokens, total: 4096 } } }]]);
+  const options = input(fake.model);
+  const result = await runNativeAgent({ ...options, limits: { ...options.limits, maxTurns: 0 } });
+  expect(result.summary).toBe('max_turns');
+  expect(fake.calls).toHaveLength(1);
+});

@@ -1,5 +1,8 @@
-//! Render only the subset of mrkdwn we generate ourselves.
+//! Slack Markdown replies with stable legacy section rendering for in-flight deliveries.
+mod chart;
+mod rich;
 use regex::Regex;
+pub use rich::{Message, rich_messages};
 use std::sync::LazyLock;
 static EMAIL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)[\w.%+-]+@[\w.-]+\.[a-z]{2,}").unwrap());
@@ -11,6 +14,16 @@ static INLINE: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
+fn broadcast(line: &str, m: regex::Match<'_>) -> bool {
+    let before = &line[..m.start()];
+    let after = &line[m.end()..];
+    !before.ends_with(|ch: char| ch.is_alphanumeric() || "_./+-".contains(ch))
+        && !after.starts_with(['-', '/'])
+        && !after
+            .strip_prefix('.')
+            .is_some_and(|s| s.starts_with(char::is_alphanumeric))
+}
+
 fn inline(line: &str) -> String {
     INLINE
         .replace_all(line, |c: &regex::Captures| {
@@ -21,17 +34,10 @@ fn inline(line: &str) -> String {
                 if link.chars().count() <= 2980 {
                     return link;
                 }
-            } else if let Some(name) = c.get(3) {
-                let before = &line[..m.start()];
-                let after = &line[m.end()..];
-                if !before.ends_with(|ch: char| ch.is_alphanumeric() || "_./+-".contains(ch))
-                    && !after.starts_with(['-', '/'])
-                    && !after
-                        .strip_prefix('.')
-                        .is_some_and(|s| s.starts_with(char::is_alphanumeric))
-                {
-                    return format!("@\u{200b}{}", name.as_str());
-                }
+            } else if let Some(name) = c.get(3)
+                && broadcast(line, m)
+            {
+                return format!("@\u{200b}{}", name.as_str());
             }
             m.as_str().to_owned()
         })
@@ -39,34 +45,43 @@ fn inline(line: &str) -> String {
 }
 
 pub fn slack_messages(markdown: &str, run_url: &str, redact: bool) -> Vec<String> {
-    let mut text = markdown.trim().to_string();
-    if text.is_empty() {
-        return vec![];
-    }
-    if redact {
-        text = EMAIL.replace_all(&text, "[email removed]").into_owned();
-        let mut clean = String::new();
-        let mut last = 0;
-        for m in PHONE.find_iter(&text) {
-            let prefix = &text[..m.start()];
-            let digits = m.as_str().chars().filter(char::is_ascii_digit).count();
-            if !(8..=15).contains(&digits)
-                || prefix.ends_with(['#', '$'])
-                || prefix.to_ascii_lowercase().ends_with("order ")
-            {
-                continue;
-            }
-            clean.push_str(&text[last..m.start()]);
-            clean.push_str("[phone removed]");
-            last = m.end();
-        }
-        clean.push_str(&text[last..]);
-        text = clean;
-    }
-    let text = text
-        .replace('&', "&amp;")
+    sections(&escape(markdown.trim(), redact), run_url, 5)
+}
+
+fn escape(markdown: &str, redact: bool) -> String {
+    let text = if redact {
+        redacted(markdown)
+    } else {
+        markdown.to_owned()
+    };
+    text.replace('&', "&amp;")
         .replace('<', "&lt;")
-        .replace('>', "&gt;");
+        .replace('>', "&gt;")
+}
+
+fn redacted(markdown: &str) -> String {
+    let mut text = markdown.to_string();
+    text = EMAIL.replace_all(&text, "[email removed]").into_owned();
+    let mut clean = String::new();
+    let mut last = 0;
+    for m in PHONE.find_iter(&text) {
+        let prefix = &text[..m.start()];
+        let digits = m.as_str().chars().filter(char::is_ascii_digit).count();
+        if !(8..=15).contains(&digits)
+            || prefix.ends_with(['#', '$'])
+            || prefix.to_ascii_lowercase().ends_with("order ")
+        {
+            continue;
+        }
+        clean.push_str(&text[last..m.start()]);
+        clean.push_str("[phone removed]");
+        last = m.end();
+    }
+    clean.push_str(&text[last..]);
+    clean
+}
+
+fn sections(text: &str, run_url: &str, max_parts: usize) -> Vec<String> {
     let mut code = false;
     let mut table = false;
     let mut rendered = String::new();
@@ -103,13 +118,13 @@ pub fn slack_messages(markdown: &str, run_url: &str, redact: bool) -> Vec<String
     let mut rest = rendered.trim_end();
     let mut parts = vec![];
     let mut open = false;
-    while !rest.is_empty() && parts.len() < 5 {
+    while !rest.is_empty() && parts.len() < max_parts {
         let mut chunk = if open {
             "```\n".to_string()
         } else {
             String::new()
         };
-        let limit = if parts.len() == 4 {
+        let limit = if parts.len() + 1 == max_parts {
             2980usize.saturating_sub(run_url.chars().count()).max(16)
         } else {
             2980
@@ -148,7 +163,7 @@ pub fn slack_messages(markdown: &str, run_url: &str, redact: bool) -> Vec<String
         if open {
             chunk.push_str("\n```")
         }
-        if parts.len() == 4 && !next.is_empty() {
+        if parts.len() + 1 == max_parts && !next.is_empty() {
             chunk.push_str(&format!("\n<{run_url}|Open run>"))
         }
         parts.push(chunk);

@@ -29,6 +29,22 @@ const FAILED: &str = "I couldn't start this request.";
 const TEXT_ONLY: &str = "I can only read text.";
 const UNAVAILABLE: Error = Error("slack.storage_unavailable");
 
+// Serialize refreshes for the same app without blocking unrelated workspaces.
+#[derive(Default)]
+pub struct AccessCache {
+    apps: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<Access>>>>,
+}
+impl AccessCache {
+    pub(crate) async fn for_app(
+        &self,
+        app: &SlackAppRecord,
+    ) -> tokio::sync::OwnedMutexGuard<Access> {
+        let key = format!("{}:{}", app.org_id, app.id);
+        let access = self.apps.lock().await.entry(key).or_default().clone();
+        access.lock_owned().await
+    }
+}
+
 #[derive(Default)]
 pub struct Access {
     checked: HashMap<(String, String), Instant>,
@@ -158,15 +174,30 @@ impl Access {
             Member::Restricted => false,
         })
     }
+    pub(crate) async fn permits_card(
+        &mut self,
+        http: &impl SlackTransport,
+        token: &str,
+        team: &str,
+        user: &str,
+        channel: &str,
+    ) -> Lookup<bool> {
+        self.refresh(http, token, team).await?;
+        Ok(self.member(http, token, team, user, false).await?
+            && self.channel(http, token, team, channel, true).await?)
+    }
     async fn channel(
         &mut self,
         http: &impl SlackTransport,
         token: &str,
         team: &str,
         id: &str,
+        require_membership: bool,
     ) -> Lookup<bool> {
         let key = format!("channel:{id}");
-        if self.recent(team, &key) {
+        let recent = self.recent(team, &key);
+        // A start never proves that this app is still a channel member.
+        if recent && !require_membership {
             return Ok(true);
         }
         let info = http
@@ -177,7 +208,8 @@ impl Access {
         if c["id"] != id {
             return Err(0);
         }
-        if c["is_ext_shared"] == true
+        if (require_membership && c["is_member"] != true)
+            || c["is_ext_shared"] == true
             || c["is_shared"] == true
             || c["is_org_shared"] == true
             || c["is_pending_ext_shared"] == true
@@ -186,6 +218,9 @@ impl Access {
         }
         if c["is_ext_shared"] != false || c["is_shared"] != false {
             return Err(0);
+        }
+        if recent {
+            return Ok(true);
         }
         let mut cursor = String::new();
         for _ in 0..250 {
@@ -227,7 +262,8 @@ impl Access {
     ) -> Lookup<bool> {
         self.refresh(http, token, team).await?;
         if !self.member(http, token, team, &m.user, false).await?
-            || (m.channel_kind != "im" && !self.channel(http, token, team, &m.channel).await?)
+            || (m.channel_kind != "im"
+                && !self.channel(http, token, team, &m.channel, false).await?)
         {
             return Ok(false);
         }
@@ -426,10 +462,9 @@ impl Drainer {
                 }
                 continue;
             };
-            let access = self.slack_access.entry(app.id.clone()).or_default();
             let result = tokio::time::timeout(
                 Duration::from_millis(job.remaining_ms),
-                Box::pin(start(&b, http, access, &app, &token, &store, &mut job)),
+                Box::pin(start(&b, http, &app, &token, &store, &mut job)),
             )
             .await
             .unwrap_or(Err(Refusal::Temporary(0)));
@@ -479,7 +514,6 @@ impl Drainer {
 async fn start(
     b: &PostgresBackends,
     http: &impl SlackTransport,
-    access: &mut Access,
     a: &SlackAppRecord,
     token: &str,
     store: &PostgresExecutionStore,
@@ -489,19 +523,6 @@ async fn start(
         .await
         .map_err(|_| FAILED)?
         .ok_or(REMOVED)?;
-    if version.version_id != job.version {
-        if job.stop.is_some()
-            || !job
-                .messages
-                .last()
-                .is_some_and(|m| m.mentioned || m.channel_kind == "im")
-        {
-            return Err(REMOVED.into());
-        }
-        // Do not move implicit follow-ups across versions. The transaction
-        // repins only this explicit request after checking the latest version.
-        job.messages.drain(..job.messages.len() - 1);
-    }
     let m = job.messages.last().ok_or(FAILED)?;
     let event = if m.channel_kind == "im" {
         SlackOn::DirectMessage
@@ -517,6 +538,14 @@ async fn start(
                 && t.channels.as_ref().is_none_or(|v| v.contains(&m.channel))
         })
         .ok_or(REMOVED)?;
+    if job.stop.is_none() && !trigger.follow_ups && event == SlackOn::Mention {
+        if !m.mentioned {
+            return Err(REMOVED.into());
+        }
+        job.messages.drain(..job.messages.len() - 1);
+    }
+    let m = job.messages.last().ok_or(FAILED)?;
+    let mut access = b.slack_access.for_app(a).await;
     for message in &job.messages {
         if !access
             .permits(http, token, &a.team_id, message, &trigger.user_groups)
@@ -525,6 +554,7 @@ async fn start(
             return Err(DENIED.into());
         }
     }
+    drop(access);
     if let Some(id) = &job.stop {
         let work = Box::pin(begin_actor(store, &b.directory(), job.scope.clone(), id))
             .await

@@ -62,6 +62,8 @@ pub struct ServerConfig {
     /// SLACK1 stage 2: the operator's Slack app (`RUNBOOK_SLACK_BOT_TOKEN`,
     /// `RUNBOOK_SLACK_SIGNING_SECRET`, `RUNBOOK_SLACK_DEFAULT_CHANNEL`).
     pub slack: Option<runbook_core::slack::SlackApp>,
+    /// Shared by start workers and optional Slack Work Objects.
+    pub slack_access: std::sync::Arc<crate::slack_starts::AccessCache>,
     /// R0: the runner (registry URLs and the proxy to it).
     pub runner: RunnerConfig,
 }
@@ -823,6 +825,7 @@ impl ServerConfig {
             email: None,
             blob_store: Default::default(),
             slack: None,
+            slack_access: Default::default(),
             runner: RunnerConfig::default(),
             database,
             origin,

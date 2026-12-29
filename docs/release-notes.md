@@ -2,6 +2,29 @@
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.7.3
+
+Released 2026-12-29.
+
+- **Slack replies.** Agents can send headings, tables and charts in a
+  thread. A robot reaction on the thread's main message shows that the
+  agent picked up the question.
+- **Run links.** Admins can enable Slack Work Object previews for run
+  links. See [optional run cards](/agents/slack/#optional-run-cards).
+- **Follow-ups.** Publishing a new version keeps open threads and queued
+  questions on the same runbook if its trigger still allows follow-ups.
+- **Runner.** Claude Sonnet 5.6 supports adaptive thinking, effort and
+  progress updates. The runner retries failed schema enforcement.
+
+### Upgrading to 0.7.3
+
+- There is no schema change. Upgrade when no Slack answers are being
+  posted. While 0.7.2 and 0.7.3 run side by side, or after a rollback, a
+  long answer in progress can repeat or lose text.
+- As after any upgrade, check that native agents still start. Publish a new
+  version of an agent that reports `environment_image_not_approved`.
+- Run link previews are optional and need extra Slack permissions.
+
 ## 0.7.2
 
 Released 2026-12-29.

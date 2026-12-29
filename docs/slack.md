@@ -53,3 +53,50 @@ the saved channel or webhook, even when there are unsaved edits. Project
 admins can send one test per project per minute. Slack delivery is best
 effort. Workers claim an event before posting, so a worker crash can lose
 a Slack post. The cleanup pass removes claims older than 30 days. A replay after cleanup can post again.
+
+## Slack agent replies
+
+The trigger's `reply` returns one Markdown string. Use headings, lists,
+HTTP or HTTPS links, code and tables. Both `*bold*` and `**bold**` give
+bold text outside code. Use `_italic_` for italics. Existing `•` lists work.
+
+To plot data, put JSON in a `chart` fence in the answer.
+
+````text
+```chart
+{"type":"bar","title":"Checks passed","categories":["Mon","Tue"],"series":[{"name":"Passed","values":[12,17]}],"y_label":"Checks"}
+```
+````
+
+For `line`, `bar` and `area` charts, give each series a distinct name and
+one number per category. Use up to 12 series and 20 categories. Both
+`x_label` and `y_label` are optional. For `pie`, replace categories and
+series with `"segments":[{"label":"Passed","value":12},{"label":"Failed","value":2}]`.
+Use up to 12 positive values. Keep names and labels to 20 characters,
+and titles and axis titles to 50.
+
+Slack shows up to two charts per message. Extra or invalid charts appear
+as tables or code. If Slack rejects a rich reply, the server tries simpler
+sections, then a link to the run.
+
+The server posts up to five messages. It adds **Open run** if the answer
+is longer. Contact redaction covers chart labels and table cells too.
+
+An open thread follows the latest published version of the same runbook.
+This includes queued questions. The trigger must still allow follow-ups
+in that channel. A different runbook needs a new mention.
+
+## Optional run cards
+
+To preview posted run links, open the Slack app settings. Under **Event
+Subscriptions**, add your server's domain to **App unfurl domains** and
+subscribe to `link_shared` and `entity_details_requested`. Enable **Work
+Object Previews** and select **Item** (`slack#/entities/item`). Add the
+`links:read` and `links:write` bot scopes and reinstall the app. The default
+manifest leaves these options off.
+
+Post a run link in an internal channel the app has joined. The card and
+side panel show the runbook title, status, project, start time, duration
+and link. Anyone in the channel can see the card. The app checks the
+project, workspace member and channel again when someone opens the panel.
+Shared channels, guests and composer previews are excluded.

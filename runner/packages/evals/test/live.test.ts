@@ -107,7 +107,7 @@ it('estimates Vertex pricing without resolving ADC or an Anthropic key', async (
     '--tasks', task.id, '--dry-run'], { adc, key, print });
   expect(adc).not.toHaveBeenCalled();
   expect(key).not.toHaveBeenCalled();
-  expect(JSON.parse(print.mock.calls[0]![0])).toMatchObject({ model: 'claude-sonnet-5-5', totalUsd: expect.any(Number) });
+  expect(JSON.parse(print.mock.calls[0]![0])).toMatchObject({ model: 'claude-sonnet-5-6', totalUsd: expect.any(Number) });
   expect(profileFor('default', { project: 'example-project', location: 'global' })).toMatchObject({
     provider: 'vertex', cacheReadUsdPerMillion: 0.1, cacheWriteUsdPerMillion: 4,
     endpoint: 'https://aiplatform.googleapis.com/v1/projects/example-project/locations/global/publishers/anthropic/models',

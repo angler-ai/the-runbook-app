@@ -7,6 +7,7 @@ it.each([
   ['claude-fable-5-2', 8, 0.20],
   ['claude-fable-5-1', 10, 0.25],
   ['claude-sonnet-5-5', 2, 0.10],
+  ['claude-sonnet-5-6', 2, 0.10],
   ['claude-haiku-5-5', 0.10, 0.01],
 ] as const)('uses the listed Claude API cache rate for %s', (model, input, read) => {
   expect(modelCachePricing('anthropic', model, input).cacheReadUsdPerMillion).toBeCloseTo(read);

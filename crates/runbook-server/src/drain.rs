@@ -159,7 +159,6 @@ fn fanout_step_title(intent: &runbook_engine::NotificationIntent) -> Option<&str
 
 /// One drain worker's stores. Tenant stores share a single connection pool.
 pub struct Drainer {
-    pub(crate) slack_access: std::collections::HashMap<String, crate::slack_starts::Access>,
     pub(crate) last_slack_purge: Option<std::time::Instant>,
     pub(crate) config: ServerConfig,
     base: Option<PostgresExecutionStore>,
@@ -210,7 +209,6 @@ impl Drainer {
             objects,
             last_swept: None,
             scheduled: None,
-            slack_access: Default::default(),
             last_slack_purge: None,
         }
     }

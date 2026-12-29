@@ -53,6 +53,10 @@ test('publishes one index entry and a Markdown copy for every source page', () =
     const guide = pages.find((p) => p.path === 'agents/slack');
     const sample = pages.find((p) => p.path === 'samples/slack-agent');
     assert.ok(guide && sample);
+    assert.match(guide.markdown, /entity_details_requested/);
+    assert.match(guide.markdown, /slack#\/entities\/item/);
+    assert.match(guide.markdown, /```chart/);
+    assert.match(sample.markdown, /Markdown/);
     assert.match(guide.markdown, /60 follow-up runs per thread per day/);
     assert.match(guide.markdown, /unformatted 10-digit numbers/i);
     const yaml = sample.markdown.match(/`{3}yaml\n([\s\S]+?)`{3}/)?.[1];

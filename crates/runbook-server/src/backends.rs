@@ -47,6 +47,7 @@ pub struct PostgresBackends {
     pub(crate) origin: String,
     /// SLACK1 stage 2: the operator's Slack app.
     pub(crate) slack: Option<runbook_core::slack::SlackApp>,
+    pub(crate) slack_access: Arc<crate::slack_starts::AccessCache>,
     /// R0-1: the runner signing keys.
     pub(crate) signer: crate::signing::ServerSigner,
     /// R0-2: the runner settings.
@@ -74,6 +75,7 @@ impl PostgresBackends {
             objects,
             origin: server.origin.clone(),
             slack: server.slack.clone(),
+            slack_access: server.slack_access.clone(),
             signer: crate::signing::ServerSigner::new(&server.database, &server.webhooks),
             runner: server.runner.clone(),
             runner_fetch_slots: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -205,6 +207,14 @@ impl Backends for PostgresBackends {
         id: &str,
     ) -> Result<Option<runbook_model::OrganizationId>, runbook_core::StoreError> {
         PostgresExecutionStore::slack_org(&self.config, id).await
+    }
+    fn slack_card(
+        &self,
+        app: &runbook_core::slack_apps::SlackAppRecord,
+        token: String,
+        event: &Value,
+    ) {
+        crate::slack_cards::enqueue(self, app, token, event);
     }
     fn wake_slack(&self) {
         crate::slack_replies::WAKE.notify_one();

@@ -71,18 +71,19 @@ const sonnet = {
   cached_usd_per_million: 0.1,
   cache_write_usd_per_million: 2.5,
 };
+const sonnets = [sonnet, { ...sonnet, id: 'claude-sonnet-5-6' }];
 const providerPresets = {
   anthropic: {
     name: 'Anthropic',
     endpoint: 'https://api.anthropic.com',
-    models: [sonnet],
+    models: sonnets,
     pricing: 'https://platform.claude.com/docs/en/about-claude/pricing',
   },
   vertex: {
     name: 'Vertex Claude',
     endpoint:
       'https://aiplatform.googleapis.com/v1/projects/PROJECT/locations/global/publishers/anthropic/models',
-    models: [sonnet],
+    models: sonnets,
     pricing: 'https://cloud.google.com/model-garden/pricing',
   },
   'vertex-gemini': {
@@ -101,13 +102,13 @@ const providerPresets = {
   'anthropic-api': {
     name: 'Claude API',
     endpoint: 'https://api.anthropic.com',
-    models: [sonnet],
+    models: sonnets,
     pricing: 'https://platform.claude.com/docs/en/about-claude/pricing',
   },
   'anthropic-google-cloud': {
     name: 'Claude on Google Cloud',
     endpoint: '',
-    models: [sonnet],
+    models: sonnets,
     pricing: 'https://cloud.google.com/model-garden/pricing',
   },
   'openai-compatible': {

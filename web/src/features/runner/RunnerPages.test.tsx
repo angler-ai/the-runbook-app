@@ -733,6 +733,8 @@ test('provider_form_offers_claude_api_and_google_cloud', async () => {
   fireEvent.change(screen.getByLabelText('Provider preset'), {
     target: { value: 'anthropic-google-cloud' },
   });
+  expect(screen.getByDisplayValue('claude-sonnet-5-5')).toBeVisible();
+  expect(screen.getByDisplayValue('claude-sonnet-5-6')).toBeVisible();
   expect(await screen.findByText(/Marketplace subscription/)).toBeVisible();
   expect(screen.getByLabelText('Workspace ID')).toBeVisible();
   await expectNoAxeViolations(document.body);

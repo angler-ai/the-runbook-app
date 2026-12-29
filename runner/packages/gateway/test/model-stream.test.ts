@@ -677,19 +677,22 @@ it.each([
   ['claude-sonnet-5-5', 'default', undefined, { thinking: { type: 'adaptive', display: 'updates' }, output_config: { effort: 'medium' } }],
   ['claude-opus-5-5', 'deep', 'medium', { thinking: { type: 'adaptive', display: 'updates' }, output_config: { effort: 'medium' } }],
   ['claude-opus-5-6', 'deep', 'medium', { thinking: { type: 'adaptive', display: 'updates' }, output_config: { effort: 'medium' } }],
+  ['claude-sonnet-5-6', 'deep', 'medium', { thinking: { type: 'adaptive', display: 'updates' }, output_config: { effort: 'medium' } }],
   ['claude-opus-4-6', 'deep', undefined, { thinking: { type: 'adaptive', display: 'summarized' }, output_config: { effort: 'high' } }],
   ['claude-haiku-4-5-20251001', 'cheap', undefined, {}],
 ] as const)('sends supported thinking and effort on the %s wire', async (model, name, override, expected) => {
   const { providerModel } = await import('../src/model/providers.ts');
   const { claudeSettings } = await import('@runbook/runner-shared/claude-settings');
   const options = claudeSettings('anthropic', model, name, override).modelOptions satisfies AnthropicProviderOptions;
+  const stop = model.endsWith('-5-6') ? 'schema_enforcement_failed' : 'end_turn';
   const wire = vi.fn(async (_input: Parameters<typeof fetch>[0], request?: RequestInit) => {
-    const { thinking, output_config } = JSON.parse(String(request?.body));
+    const { thinking, output_config, tool_choice } = JSON.parse(String(request?.body));
+    expect(tool_choice).toBeUndefined();
     expect({ ...(thinking && { thinking }), ...(output_config && { output_config }) }).toEqual(expected);
     const events = [
       { type: 'message_start', message: { id: 'msg_fixture', type: 'message', role: 'assistant', model,
         content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 } } },
-      { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } },
+      { type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 1 } },
       { type: 'message_stop' },
     ];
     return new Response(events.map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join(''),
@@ -701,7 +704,7 @@ it.each([
   });
   const parts: LanguageModelV4StreamPart[] = [];
   for await (const part of response.stream) parts.push(part);
-  expect(parts.at(-1)).toMatchObject({ type: 'finish', finishReason: { raw: 'end_turn' } });
+  expect(parts.at(-1)).toMatchObject({ type: 'finish', finishReason: { raw: stop } });
   expect(wire).toHaveBeenCalledOnce();
 });
 
@@ -839,3 +842,12 @@ it.each(['claude-haiku-5-5@20261001', 'publishers/anthropic/models/claude-haiku-
     expect(estimateWorstCase(rates, { prompt: 'x'.repeat(600_000), max_tokens: 1000 })).toBeCloseTo(2.238764);
   },
 );
+
+it.each(['claude-sonnet-5-6', 'claude-opus-5-6@20261210'])('rejects forced tool use and disabled thinking for %s', (model) => {
+  const request = { prompt: [{ role: 'system' as const, content: 'fixture' }], maxOutputTokens: 100 };
+  for (const toolChoice of [{ type: 'required' } as const, { type: 'tool', toolName: 'read' } as const]) {
+    expect(() => validateCall({ ...profile, model }, { ...request, toolChoice })).toThrow('option');
+  }
+  expect(() => validateCall({ ...profile, model }, { ...request,
+    providerOptions: { anthropic: { thinking: { type: 'disabled' } } } })).toThrow('option');
+});
