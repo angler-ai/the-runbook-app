@@ -82,8 +82,8 @@ fn render_files(value: &Value, files: &[SkillFile]) -> String {
 #[test]
 fn plain_skill_reads_redact_credentials_after_decoding() {
     let raw = format!(
-        "check the dashboard\npassword: example\n{}",
-        format_args!("ghp_{}", "a".repeat(36))
+        "check the dashboard\npassword: example\nghp_{}",
+        "a".repeat(36)
     );
     let content = file_view("SKILL.md", raw.as_bytes());
     assert!(content["text"].as_str().unwrap().contains("dashboard"));
@@ -95,7 +95,7 @@ fn plain_skill_reads_redact_credentials_after_decoding() {
 }
 
 fn file_view(path: &str, bytes: &[u8]) -> Value {
-    let mut view = json!({"path":path,"size":bytes.len()});
+    let mut view = json!({"path":runbook_core::redact::source(path),"size":bytes.len()});
     if let Ok(text) = std::str::from_utf8(bytes)
         && !text.contains('\0')
     {
@@ -126,7 +126,28 @@ pub(super) async fn read_skill(
     }
     let p = segment(field(args, "project")?)?;
     let hash = segment(field(args, "hash")?)?;
-    let mut view = skill_view(b, p, hash).await?;
+    skill_for_model(skill_view(b, p, hash).await?)
+}
+
+#[test]
+fn skill_metadata_does_not_reveal_the_credential_hidden_in_its_file() {
+    let key = format!("ghp_{}", "a".repeat(36));
+    let view =
+        json!({"description":key,"files":[{"path":"SKILL.md","content":STANDARD.encode(&key)}]});
+    let text = skill_for_model(view).unwrap();
+    assert!(!text.contains(&key));
+    assert_eq!(text.matches("[REDACTED:github_token]").count(), 2);
+}
+
+fn skill_for_model(mut view: Value) -> Result<String> {
+    // The API repeats SKILL.md front matter outside the encoded files.
+    for field in ["description", "name", "reference"] {
+        if let Some(Value::String(value)) = view.get_mut(field)
+            && let std::borrow::Cow::Owned(clean) = runbook_core::redact::source(value)
+        {
+            *value = clean;
+        }
+    }
     view["files"] = Value::Array(
         files(&view)?
             .iter()

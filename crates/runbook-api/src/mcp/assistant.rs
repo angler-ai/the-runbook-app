@@ -15,6 +15,7 @@ pub(super) enum Read {
     Source,
     Data,
     Configuration,
+    RerunForm,
 }
 impl Read {
     pub(super) fn for_tool(name: &str, args: &Value) -> Self {
@@ -27,6 +28,7 @@ impl Read {
             {
                 Self::Source
             }
+            "get_rerun_form" => Self::RerunForm,
             "get_runbook"
             | "get_runbook_source"
             | "list_runbooks"
@@ -35,7 +37,6 @@ impl Read {
             | "diff_runbook_versions"
             | "validate_runbook"
             | "get_run_form"
-            | "get_rerun_form"
             | "get_publish_proposal"
             | "get_git_proposal"
             | "get_git_review_item"
@@ -64,6 +65,16 @@ impl Read {
     pub(super) fn redact(self, value: &mut Value) {
         match value {
             Value::Array(items) => items.iter_mut().for_each(|v| self.redact(v)),
+            Value::Object(fields) if matches!(self, Self::RerunForm) => {
+                // Only the inputs are copied from the previous execution.
+                for (key, field) in fields {
+                    if key == "inputs" {
+                        Self::Data.redact(field);
+                    } else {
+                        Self::Source.redact(field);
+                    }
+                }
+            }
             Value::Object(fields) => {
                 if matches!(self, Self::Configuration) {
                     fields.retain(|key, _| {
@@ -133,4 +144,18 @@ fn run_data_keeps_keys_and_redacts_log_values() {
     assert_eq!(value["inputs"]["env"], "staging");
     assert_eq!(value["inputs"]["token"], "public");
     assert!(!value.to_string().contains("example"));
+}
+
+#[test]
+fn rerun_schema_is_source_but_previous_inputs_are_run_data() {
+    let mut value = serde_json::json!({"schema":{"token":"password: example"},"inputs":{"token":"password=example","env":"staging"}});
+    Read::for_tool("get_rerun_form", &Value::Null).redact(&mut value);
+    assert_eq!(value["schema"]["token"], "password: example");
+    assert_eq!(value["inputs"]["env"], "staging");
+    assert!(
+        !value["inputs"]["token"]
+            .as_str()
+            .unwrap()
+            .contains("example")
+    );
 }
