@@ -257,7 +257,7 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
         if (options.kubernetes) {
           await enforceKubernetesProbe((command) => sandbox.customImage && backend instanceof KubernetesSandboxBackend
             ? backend.customProbe(sandbox, signal) : backend.exec(sandbox, command, signal),
-            () => compute.alert(capability));
+            () => compute.alert(capability), signal);
         } else {
           await enforceProbe((command) => sandbox.customImage && backend instanceof DockerSandboxBackend
             ? backend.customProbe(sandbox, network?.bridgeGateway) : backend.exec(sandbox, command),

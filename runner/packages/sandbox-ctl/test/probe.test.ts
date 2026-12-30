@@ -161,6 +161,30 @@ it.each(['example.com', 'kubernetes.default.svc.cluster.local'])(
   },
 );
 
+it('retries the Kubernetes isolation check until it completes, and never after it reaches a target', async () => {
+  const { enforceKubernetesProbe } = await import('../src/kubernetes-probe.ts');
+  const outcomes = (...codes: (number | Error)[]) => vi.fn(async () => {
+    const code = codes.shift()!;
+    if (code instanceof Error) throw code;
+    return { exit_code: code, stdout: '', stderr: '' };
+  });
+  const alert = vi.fn(async () => undefined);
+  const late = outcomes(new Error('timed out'), 1, 0);
+  await enforceKubernetesProbe(late, alert);
+  expect(late).toHaveBeenCalledTimes(3);
+  const never = outcomes(1, 1, 1, 0);
+  await expect(enforceKubernetesProbe(never, alert)).rejects.toMatchObject({ code: 'sandbox.probe_failed' });
+  expect(never).toHaveBeenCalledTimes(3);
+  expect(alert).not.toHaveBeenCalled();
+  const reached = outcomes(1, 20, 0);
+  await expect(enforceKubernetesProbe(reached, alert)).rejects.toMatchObject({ code: 'sandbox.probe_succeeded' });
+  expect(reached).toHaveBeenCalledTimes(2);
+  expect(alert).toHaveBeenCalledOnce();
+  const stopped = outcomes(1, 0);
+  await expect(enforceKubernetesProbe(stopped, alert, AbortSignal.abort())).rejects.toMatchObject({ code: 'sandbox.probe_failed' });
+  expect(stopped).toHaveBeenCalledOnce();
+});
+
 it('fences a Kubernetes sandbox after a failed probe even when deletion fails', async () => {
   const { sandboxIdForClaim } = await import('@runbook/runner-shared/capability');
   const { sandboxService } = await import('../src/server.ts');

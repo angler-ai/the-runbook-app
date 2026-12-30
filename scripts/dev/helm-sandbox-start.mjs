@@ -44,7 +44,17 @@ if (expectation === 'refused') {
 }
 
 await sandbox(async (running) => {
-  await enforceKubernetesProbe((command) => backend.exec(running, command), async () => assert.fail('the network probe reached a target'));
+  // Log what each attempt saw: a failed probe only says that it did not complete.
+  const probe = async (command) => {
+    const started = Date.now();
+    const seen = await backend.exec(running, { ...command, argv: [...command.argv.slice(0, -1), command.argv.at(-1).replace('if (dnsReached',
+      'console.log(JSON.stringify({ unauthenticated, directResults, proxyResults, dnsReached }));\n  if (dnsReached')] })
+      .catch((error) => ({ error: error.message }));
+    console.log(`Network probe after ${Date.now() - started} ms:`, JSON.stringify(seen));
+    if (seen.error) throw new Error(seen.error);
+    return seen;
+  };
+  await enforceKubernetesProbe(probe, async () => assert.fail('the network probe reached a target'));
   await backend.write(running, 'note.txt', 'agent');
   const result = await backend.exec(running, { argv: ['/bin/bash', '-c', 'id -u; cat note.txt'], cwd: '/workspace', timeout_s: 10 });
   assert.equal(result.stdout, '10001\nagent');

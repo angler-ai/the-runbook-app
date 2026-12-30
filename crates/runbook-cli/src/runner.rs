@@ -1113,6 +1113,28 @@ fn core_vault_identity(api: &ApiClient, org: &str, install: &str) -> Exit<String
         .ok_or_else(|| fail("the core has no registered vault identity"))
 }
 
+/// Written straight into a buffer that is large enough and wiped on drop, so
+/// no other copy of the keys stays in memory.
+fn aws_keys_json(access_key_id: &str, secret_access_key: &str) -> Exit<Zeroizing<Vec<u8>>> {
+    #[derive(serde::Serialize)]
+    struct Keys<'a> {
+        access_key_id: &'a str,
+        secret_access_key: &'a str,
+    }
+    // A JSON escape takes at most six bytes for one.
+    let size = 64 + 6 * (access_key_id.len() + secret_access_key.len());
+    let mut json = Zeroizing::new(Vec::with_capacity(size));
+    serde_json::to_writer(
+        &mut *json,
+        &Keys {
+            access_key_id,
+            secret_access_key,
+        },
+    )
+    .map_err(|_| fail("cannot read secret prompt"))?;
+    Ok(json)
+}
+
 /// Both halves of an AWS access key, as the one JSON value the vault stores.
 fn read_aws_keys() -> Exit<Zeroizing<Vec<u8>>> {
     let prompt = |label: &str| {
@@ -1122,11 +1144,7 @@ fn read_aws_keys() -> Exit<Zeroizing<Vec<u8>>> {
     };
     let access_key_id = prompt("Access key ID: ")?;
     let secret_access_key = prompt("Secret access key: ")?;
-    serde_json::to_vec(
-        &json!({"access_key_id": access_key_id.trim(), "secret_access_key": secret_access_key.trim()}),
-    )
-    .map(Zeroizing::new)
-    .map_err(|_| fail("cannot read secret prompt"))
+    aws_keys_json(access_key_id.trim(), secret_access_key.trim())
 }
 
 fn read_secret(kind: &Value) -> Exit<Zeroizing<Vec<u8>>> {
@@ -1847,6 +1865,18 @@ fn set_credential(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aws_keys_are_written_without_growing_the_buffer() {
+        // Six bytes per escaped character is the worst case.
+        let (id, secret) = ("AKIAEXAMPLE", "\u{1}".repeat(500));
+        let json = aws_keys_json(id, &secret).ok().unwrap();
+        assert_eq!(json.capacity(), 64 + 6 * (id.len() + secret.len()));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&json).unwrap(),
+            json!({"access_key_id": id, "secret_access_key": secret})
+        );
+    }
 
     #[test]
     fn cli_accepts_sixty_seconds_of_vault_clock_skew_for_its_signed_handoff() {
