@@ -3291,7 +3291,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** @description Names the steps a test of the saved draft would block because of their connections. Starts nothing. Steps inside a called runbook are not listed. */
+        get: operations["get_v1_runbooks__rb__test-runs"];
         put?: never;
         /** @description Human editors can seal a saved revision for seven days. An agent with a reachable host labelled write returns 422 test.write_connection before start. Other steps needing write access are blocked before dispatch. */
         post: operations["post_v1_runbooks__rb__test-runs"];
@@ -7524,6 +7525,8 @@ export interface components {
             id: components["schemas"]["RunnerId"];
             /** Format: uint32 */
             running: number;
+            /** @description Kubernetes only. Docker runners and older runners omit it. */
+            sandbox_isolation?: components["schemas"]["SandboxIsolation"] | null;
             /** @description The runner's own state, e.g. `ready`, `draining`, `frozen`. */
             status: string;
             /**
@@ -7636,6 +7639,8 @@ export interface components {
             status: components["schemas"]["RunnerInstallStatus"];
             vault_identity_key?: string | null;
             version?: string | null;
+            /** @description Plain warnings about how the installation is set up. */
+            warnings?: string[];
         };
         RunnerStepLimits: {
             check: boolean;
@@ -7670,6 +7675,12 @@ export interface components {
             name: string;
             /** Format: uint32 */
             running: number;
+            /**
+             * @description How this runner's sandboxes are isolated, as last reported. Absent for
+             *     Docker runners, Anthropic runners and older releases. Self-hosted
+             *     Anthropic sandboxes use the native runner's.
+             */
+            sandbox_isolation?: components["schemas"]["SandboxIsolation"] | null;
             status: string;
             version: string;
         };
@@ -7698,6 +7709,8 @@ export interface components {
          * @enum {string}
          */
         RuntimeProfile: "python@3.12" | "python@3.13" | "node@24" | "node@26";
+        /** @description How a Kubernetes runner separates sandboxes from their node. */
+        SandboxIsolation: "gvisor" | "standard";
         /** @description Save only; the HTTP If-Match header selects the expected revision. */
         SaveDraftRequest: {
             source: string;
@@ -30222,6 +30235,135 @@ export interface operations {
             429: {
                 headers: {
                     "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get_v1_runbooks__rb__test-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rb: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Steps a test would block, in runbook order. Empty when none are. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        blocked_steps: {
+                            code: string;
+                            message: string;
+                            step_id: string;
+                            title: string;
+                        }[];
+                        revision: number;
+                    };
+                };
+            };
+            /** @description Function request rejected. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Function request rejected. */
+            429: {
+                headers: {
                     [name: string]: unknown;
                 };
                 content: {

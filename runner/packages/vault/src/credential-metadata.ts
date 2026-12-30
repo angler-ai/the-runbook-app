@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type pg from 'pg';
 import { parseRequestPolicy } from '@runbook/runner-shared/request-policy';
+import { AWS_KEYS } from '@runbook/runner-shared/aws-services';
 import { bindingHash } from '@runbook/runner-shared/binding';
 import type { UserAssertionClaims } from '@runbook/runner-shared/contracts/core';
 import { CREDENTIAL_TYPES, validateCredentialConfig, type CredentialType } from '@runbook/runner-shared/credential-types';
@@ -10,6 +11,7 @@ import { withTransaction } from '@runbook/runner-shared/db';
 import { HttpError } from '@runbook/runner-shared/http';
 import { findSecretShapedValues } from '@runbook/runner-shared/secret-shape';
 import { audit } from './audit.ts';
+import { VaultError } from './errors.ts';
 import { sharedWith } from './policy.ts';
 import { credentialKey, DEFAULT_VAULT, soleProject, VAULT_NAME } from './anthropic-vaults.ts';
 import type { OAuthAccessService } from './oauth/access.ts';
@@ -67,6 +69,10 @@ async function anthropicStorage(client: pg.PoolClient, change: Record<string, un
   if (!given || change.storage === 'runbook') {
     if (given && Object.keys(change).some((key) => ANTHROPIC_FIELDS.includes(key) && key !== 'storage')) invalid();
     return { storage: 'runbook', provider_id: null, anthropic_secret_name: null, anthropic_inject_body: false, anthropic_vault_name: null };
+  }
+  if (type === AWS_KEYS) {
+    throw new HttpError(422, 'credential.anthropic_vault_type',
+      "AWS keys can't be stored in an Anthropic vault: the Runbook gateway signs the requests. Use Runbook storage.");
   }
   if (change.storage !== 'anthropic_vault' || !(ANTHROPIC_VAULT_TYPES as readonly string[]).includes(type) ||
       typeof change.provider_id !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(change.provider_id) ||
@@ -145,7 +151,9 @@ export function credentialConfiguration(type: string, raw: unknown, groups: unkn
     if (type === 'secret' && config.hosts === undefined) config = { ...config, hosts: [] };
     if (binding.secret_source !== undefined) config = { ...config, secret_source: binding.secret_source };
     return { manifest, config, groups: allowedGroups, binding, hash: bindingHash(type, binding) };
-  } catch {
+  } catch (error) {
+    // These messages name the field, never its value.
+    if (type === AWS_KEYS && error instanceof VaultError) throw new HttpError(400, 'credential.invalid', error.message);
     return invalid();
   }
 }
@@ -153,7 +161,7 @@ export function credentialConfiguration(type: string, raw: unknown, groups: unkn
 export const exposedCredential = `id, name, type, scope, project_id, config, groups, sharing, label, label_initialized, status, delivery, secret_meta, oauth_status,
   storage, provider_id, anthropic_vault_id, anthropic_credential_id, anthropic_secret_name, anthropic_inject_body,
   anthropic_vault_name, anthropic_tools_status, anthropic_tools,
-  (delivery ? 'proxy' AND type <> 'google-identity' AND (type <> 'secret' OR COALESCE(config->'hosts' <> '[]'::jsonb, false))) AS placeholder_eligible,
+  (delivery ? 'proxy' AND type NOT IN ('google-identity', 'aws-keys') AND (type <> 'secret' OR COALESCE(config->'hosts' <> '[]'::jsonb, false))) AS placeholder_eligible,
   translate(rtrim(encode(binding_hash, 'base64'), '='), '+/', '-_') AS binding_hash`;
 
 export function credentialProjects(sharing: unknown): 'none' | 'all' | string[] {

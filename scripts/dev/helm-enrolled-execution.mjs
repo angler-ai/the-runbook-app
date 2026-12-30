@@ -75,7 +75,18 @@ spec:
           print(json.dumps({"outputs": {"answer": 42}}))
       outputs:
         answer: {type: integer, required: true}
-  outputs:
+${process.env.NODE_FUNCTION_IMAGE ? `    - id: typescript
+      title: TypeScript test
+      timeout: 30s
+      run:
+        runtime: node@26
+        inputs: {}
+        script: |
+          const answer: number = 43;
+          console.log(JSON.stringify({ outputs: { answer } }));
+      outputs:
+        answer: {type: integer, required: true}
+` : ''}  outputs:
     answer: "${'${{ steps.smoke.outputs.answer }}'}"
 `;
 const { runbook_id: runbook } = request('POST', `${project}/runbooks`, { source });
@@ -150,6 +161,11 @@ const execution = await wait(() => {
 assert.equal(execution.status, 'succeeded');
 const report = request('GET', `/v1/executions/${run.id}/report`);
 assert.match(JSON.stringify(report), /"answer":42/);
+if (process.env.NODE_FUNCTION_IMAGE) assert.match(JSON.stringify(report), /"answer":43/);
+const isolation = process.env.SANDBOX_ISOLATION ?? 'gvisor';
+const status = request('GET', `/v1/orgs/${plan.org_id}/runner`);
+assert.equal(status.runners.find(({ kind }) => kind === 'native').sandbox_isolation, isolation);
+assert.equal(status.warnings?.length ?? 0, isolation === 'standard' ? 1 : 0);
 await wait(() => {
   const { items } = request('GET', `${project}/function-invocations`);
   const matching = items.filter(({ function_name: name }) => name === 'helm-webhook');

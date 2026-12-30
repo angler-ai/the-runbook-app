@@ -573,7 +573,10 @@ async fn slack_publication_refuses_unknown_app() {
         c.batch_execute("UPDATE runbook.slack_app SET projects=ARRAY[]::text[]")
             .await
             .unwrap();
-        assert_eq!(catalog.slack_issue("help", true).await?, Some(Unavailable));
+        assert_eq!(
+            catalog.slack_issue("help", true).await?,
+            Some(ProjectNotAllowed)
+        );
         Ok(())
     })
     .await;

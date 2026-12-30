@@ -11,6 +11,7 @@
 import type pg from 'pg';
 import type { Delivery, GrantClaims } from '@runbook/runner-shared/contracts/core';
 import { allowsLabel, gatewayClaim } from '@runbook/runner-shared/gateway-claim';
+import { AWS_KEYS } from '@runbook/runner-shared/aws-services';
 import { bindingHash } from '@runbook/runner-shared/binding';
 import { credentialBinding } from './types/index.ts';
 import { GOOGLE_IDENTITY } from './types/google-identity.ts';
@@ -89,7 +90,7 @@ export async function checkRunnerPolicy(
     if (credential.type === GOOGLE_IDENTITY && delivery !== (binding.url ? 'mcp' : 'proxy')) throw notAllowed('google_delivery_mismatch');
     if (context.function) {
       if (delivery !== 'proxy') throw notAllowed('function_delivery_mismatch');
-      if (!binding.request_policy) throw notAllowed('request_policy_missing');
+      if (!binding.request_policy && credential.type !== AWS_KEYS) throw notAllowed('request_policy_missing');
       const pins = Object.values(context.function.execution.connections);
       if (!pins.length) throw notAllowed('pin_missing');
       const matching = pins.filter((pin) => pin.connection_id === credential.id);

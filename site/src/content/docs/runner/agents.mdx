@@ -60,6 +60,19 @@ When the gateway can't complete a request, it answers with a fixed message and a
 | `limit_exceeded` | 413 or 429 | The request was too large, or the step exceeded its call, transfer or concurrency limit. |
 | `gateway_error` | 502 | The gateway failed for another reason. |
 
+For a blocked host, the message also names what blocked it and the setting to change. A refused `CONNECT` carries the same name in its status line, for example `403 Blocked by the organization`. curl prints only the status code, so run `curl -v` to see it.
+
+| Blocked by | Setting to change |
+| --- | --- |
+| the organization | **Default egress** on the runner **Policy** page |
+| the runner group (function steps) | `sandbox.egress` on the runner group |
+| the agent | The agent's **Egress allow-list** |
+| the step | `agent.network` on the runbook step |
+| the environment (function steps) | The environment's egress |
+| the connection | The connections granted to the agent and the step, or declared by the function step |
+
+Runbook also warns you when you save an agent or a connection with a host the organization doesn't allow. The save goes through, and the warning stays on the agent or connection until the host is allowed. In the API, CLI and MCP it is the `warnings` list in the reply.
+
 ## Target an agent
 
 Use the agent name on a step with `actor: agent`. For example, this task targets a project agent named `status-checker`.

@@ -34,6 +34,16 @@
 {{- toJson (uniq $images) -}}
 {{- end -}}
 
+{{- /* Values stored before runner.sandbox.isolation existed (helm upgrade
+--reuse-values) lack the key and stay on gVisor. */}}
+{{- define "runbook.sandboxIsolation" -}}
+{{- $mode := default "gvisor" .Values.runner.sandbox.isolation -}}
+{{- if not (has $mode (list "gvisor" "standard")) -}}
+{{- fail "runner.sandbox.isolation must be gvisor or standard" -}}
+{{- end -}}
+{{- $mode -}}
+{{- end -}}
+
 {{- define "runbook.policyName" -}}
 {{- printf "%s-%s-sandbox" .Release.Namespace (include "runbook.fullname" .) -}}
 {{- end -}}
@@ -107,9 +117,20 @@ explicit 0. */}}
 {{- $_ := set $env "RUNNER_SANDBOX_PRIORITY_CLASS" . -}}
 {{- end -}}
 {{- $_ := merge $env (dict "RUNNER_SANDBOX_IMAGE" $images.sandbox "RUNNER_SANDBOX_NAMESPACE" $runner.sandbox.namespace
-    "RUNNER_SANDBOX_RUNTIME_CLASS" $runner.sandbox.runtimeClass "RUNNER_SANDBOX_ADMISSION_POLICY" (include "runbook.policyName" $root)
+    "RUNNER_SANDBOX_ISOLATION" (include "runbook.sandboxIsolation" $root)
+    "RUNNER_SANDBOX_ADMISSION_POLICY" (include "runbook.policyName" $root)
     "RUNNER_SANDBOX_SERVICE_ACCOUNT" (printf "%s-sandbox" (include "runbook.fullname" $root))
     "RUNNER_SANDBOX_LABELS" (toJson (dict "app.kubernetes.io/instance" $root.Release.Name))) -}}
+{{- if eq (include "runbook.sandboxIsolation" $root) "gvisor" -}}
+{{- $_ := set $env "RUNNER_SANDBOX_RUNTIME_CLASS" $runner.sandbox.runtimeClass -}}
+{{- else -}}
+{{- with $runner.sandbox.nodeSelector -}}
+{{- $_ := set $env "RUNNER_SANDBOX_NODE_SELECTOR" (toJson .) -}}
+{{- end -}}
+{{- with $runner.sandbox.tolerations -}}
+{{- $_ := set $env "RUNNER_SANDBOX_TOLERATIONS" (toJson .) -}}
+{{- end -}}
+{{- end -}}
 {{- else if eq $role "vault" -}}
 {{- $_ := merge $env (dict "RUNNER_VAULT_CORE_URL" $vaultCore "RUNNER_KEK_PROVIDER" "local" "RUNNER_KEK_LOCAL_FILE" "/runbook/kek/kek.json") -}}
 {{- with $root.Values.integrations.google -}}

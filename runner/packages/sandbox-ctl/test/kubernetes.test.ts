@@ -1,13 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import { WebSocketServer } from 'ws';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GrantClaims } from '@runbook/runner-shared/contracts/core';
+import { sandboxStart } from '@runbook/runner-shared/sandbox-start';
 import { KubernetesApi } from '../src/kubernetes-api.ts';
 import { KubernetesSandboxBackend } from '../src/kubernetes.ts';
+import { explained, sandboxScheduling } from '../src/main.ts';
 import { strandedSandboxes } from '../src/reconcile.ts';
 
-import { podTemplate } from '../src/kubernetes-template.ts';
+import { podTemplate, sandboxIsolation } from '../src/kubernetes-template.ts';
 
 const claims = { sub: 'sr_test', claim_id: 'claim', generation: 2 };
 
@@ -46,6 +48,34 @@ describe('Kubernetes sandbox template', () => {
   });
   it.each(['', ' gvisor ', 'GVisor', 'gvisor-', 'gvisor..test', 'gvisor/test'])('rejects invalid RuntimeClass %j', (runtimeClassName) => {
     expect(() => podTemplate('probe', id, claims, image, 'small', 4300, { runtimeClassName })).toThrow('RUNNER_SANDBOX_RUNTIME_CLASS');
+  });
+  it('uses gVisor when unset and refuses anything but the two exact modes', () => {
+    expect(sandboxIsolation()).toBe('gvisor');
+    expect(sandboxIsolation('gvisor')).toBe('gvisor');
+    expect(sandboxIsolation('standard')).toBe('standard');
+    for (const value of ['', 'Standard', ' standard', 'none', 'runc', 'false', 'null']) {
+      expect(() => sandboxIsolation(value)).toThrow('runner.sandbox.isolation');
+    }
+  });
+  it.each(['agent', 'custom', 'function'])('drops only the RuntimeClass from a standard %s pod', (kind) => {
+    const trustedImage = 'registry.example/installation@sha256:' + 'a'.repeat(64);
+    const used = kind === 'agent' ? trustedImage : 'registry.example/custom@sha256:' + 'b'.repeat(64);
+    const fn = kind === 'function' ? { source: 'print(1)', runtime: { profile: 'python@3.12' as const, release: '3.12.16',
+      interpreter_path: '/usr/local/bin/python3' } } : undefined;
+    const pod = (options: object) => podTemplate('pod', 'rb-test', claims, used, 'small', 4300, { trustedImage, ...options }, fn);
+    const { runtimeClassName, ...gvisor } = pod({}).spec;
+    expect(runtimeClassName).toBe('gvisor');
+    expect(pod({ isolation: 'standard' }).spec).toEqual(gvisor);
+    expect(pod({ isolation: 'standard', nodeSelector: { pool: 'sandboxes' }, tolerations: [{ key: 'sandbox', value: 'yes' }] }).spec)
+      .toEqual({ ...gvisor, nodeSelector: { pool: 'sandboxes' },
+        tolerations: [{ key: 'sandbox', operator: 'Equal', value: 'yes', effect: 'NoSchedule' }] });
+  });
+  it('reads standard scheduling strictly', () => {
+    expect(sandboxScheduling()).toEqual({});
+    expect(sandboxScheduling('{"pool":"sandboxes"}', '[{"key":"sandbox","value":"yes"}]'))
+      .toEqual({ nodeSelector: { pool: 'sandboxes' }, tolerations: [{ key: 'sandbox', value: 'yes' }] });
+    expect(() => sandboxScheduling('{"pool":1}')).toThrow('RUNNER_SANDBOX_NODE_SELECTOR');
+    expect(() => sandboxScheduling(undefined, '[{"key":"sandbox"}]')).toThrow('RUNNER_SANDBOX_TOLERATIONS');
   });
   it('keeps credential files on a memory volume under /run/secrets and out of the pod spec', () => {
     const image = 'registry.example/sandbox@sha256:' + 'a'.repeat(64);
@@ -116,6 +146,7 @@ describe('Kubernetes sandbox against the API', () => {
   let deleteCount: number;
   let stallExec: boolean;
   let attest: boolean;
+  let standardExit: number;
   let initialization: Pick<typeof listener, 'ca_pem'> | undefined;
   let secretWrites: { command: string[]; stdin: unknown; query: string }[];
   let secretExit: number;
@@ -134,6 +165,7 @@ describe('Kubernetes sandbox against the API', () => {
     execCommands = [];
     stallExec = false;
     attest = true;
+    standardExit = 0;
     secretWrites = [];
     secretExit = 0;
     workspace = {};
@@ -190,7 +222,8 @@ describe('Kubernetes sandbox against the API', () => {
             expect(payload.proxy_url).toBe(listener.proxy_url);
             expect(payload.listener_secret).toBe(listener.listener_secret);
           }
-          if (argv.includes('attest') || argv.some((part) => part.includes('Starting gVisor'))) code = attest ? 0 : 1;
+          if (argv.includes('attest-standard')) code = standardExit;
+          else if (argv.includes('attest') || argv.some((part) => part.includes('Starting gVisor'))) code = attest ? 0 : 1;
           else if (argv.includes('secret-file-kube')) {
             secretWrites.push({ command: argv, stdin: payload.stdin, query: url.search });
             code = secretExit;
@@ -200,6 +233,7 @@ describe('Kubernetes sandbox against the API', () => {
           else if (stallExec) return;
           else if (argv.includes('function')) {
             const inputs = JSON.parse(payload.stdin) as { inputs: { count: number } };
+            expect(argv.at(-1)).toBe(pod!.spec.runtimeClassName ? 'kube' : 'kube-standard');
             expect(payload.argv).toEqual(['node', '/usr/local/bin/node', '26.8.1']);
             expect(payload).not.toHaveProperty('env');
             output = JSON.stringify({ outputs: { count: inputs.inputs.count + 1 } });
@@ -292,6 +326,73 @@ describe('Kubernetes sandbox against the API', () => {
     }, 90_000, grant)).rejects.toMatchObject({ code: 'sandbox.runtime_attestation_failed' });
     expect(provisioned).toBe(false);
     expect(initialization).toBeUndefined();
+  });
+
+  describe('without gVisor', () => {
+    const policy = 'expected';
+    beforeEach(() => {
+      phase = { ...accepted(), hostIP: '192.0.2.7' };
+      backend = new KubernetesSandboxBackend(client, image, 500, { isolation: 'standard' });
+    });
+
+    it('checks the pod before the listener, the credentials and an agent command', async () => {
+      const sandbox = await start();
+      expect(admitted?.spec).not.toHaveProperty('runtimeClassName');
+      expect(execCommands[0]).toEqual(['/runbook-trusted/helper', 'attest-standard', '192.0.2.7']);
+      await backend.exec(sandbox, command(['test']));
+      expect(execCommands).toHaveLength(3);
+    });
+
+    it('checks a function sandbox and runs it without the per-user process limit', async () => {
+      const runtime = { profile: 'node@26', release: '26.8.1', interpreter_path: '/usr/local/bin/node' } as const;
+      const sandbox = await backend.start(id, await backend.allocateNetwork(id), 'small', async () => listener, 30_000, grant,
+        undefined, undefined, 'registry.example/node@sha256:' + 'b'.repeat(64), { source: 'test', runtime });
+      await backend.runFunction(sandbox, runtime, '{"inputs":{"count":41},"operation":null}', 2000, AbortSignal.timeout(2000));
+      expect(execCommands).toEqual([['/runbook-trusted/helper', 'attest-standard', '192.0.2.7'],
+        ['/runbook-trusted/helper', 'function', 'kube-standard']]);
+    });
+
+    it.each([[20, sandboxStart.network], [1, sandboxStart.hardening], [125, sandboxStart.hardening]])(
+      'refuses work when the check exits %i', async (code, message) => {
+        standardExit = code;
+        const network = await backend.allocateNetwork(id);
+        await expect(backend.start(id, network, 'small', async () => { throw new Error('unexpected listener'); }, 90_000, grant))
+          .rejects.toMatchObject({ code: 'sandbox.runtime_attestation_failed', message });
+        expect(deleteCount).toBe(1);
+      });
+
+    it('refuses a pod that was given a RuntimeClass, and a class in its own options', async () => {
+      admittedClass = 'gvisor';
+      await expect(start()).rejects.toMatchObject({ code: 'sandbox.unavailable' });
+      expect(execCommands).toEqual([]);
+      expect(() => new KubernetesSandboxBackend(client, image, 500, { isolation: 'standard', runtimeClassName: 'kata' }))
+        .toThrow('RUNNER_SANDBOX_RUNTIME_CLASS');
+    });
+
+    it('will not start against a gVisor install\'s admission policy', async () => {
+      policyDenial = `ValidatingAdmissionPolicy '${policy}' with binding '${policy}' denied request: Pod must use the configured runtime, tokenless identity and bounded lifetime.`;
+      await expect(backend.requireAdmission(policy)).rejects.toThrow('admission probe');
+      expect(admitted?.spec).not.toHaveProperty('runtimeClassName');
+    });
+  });
+
+  it('names the isolation setting when the cluster has no gVisor', async () => {
+    attest = false;
+    await expect(start()).rejects.toMatchObject({ code: 'sandbox.runtime_attestation_failed', message: sandboxStart.gvisor });
+    policyDenial = 'pods "rb" is forbidden: pod rejected: RuntimeClass "gvisor" not found';
+    await expect(start()).rejects.toMatchObject({ code: 'sandbox.unavailable', message: sandboxStart.gvisor });
+    await expect(backend.requireAdmission('expected')).rejects.toThrow('runner.sandbox.isolation');
+    expect(sandboxStart.gvisor).toContain('runner.sandbox.isolation');
+  });
+
+  it('logs why setup was refused, and no other error message', async () => {
+    const error = vi.fn();
+    policyDenial = 'pods "rb" is forbidden: pod rejected: RuntimeClass "gvisor" not found';
+    await expect(explained({ error }, () => backend.requireAdmission('expected'))).rejects.toThrow();
+    await expect(explained({ error }, () => sandboxIsolation('none'))).rejects.toThrow();
+    expect(error.mock.calls).toEqual([[expect.stringContaining('review runner.sandbox.isolation')], [expect.stringContaining('must be gvisor or standard')]]);
+    await expect(explained({ error }, () => { throw new Error('private'); })).rejects.toThrow('private');
+    expect(error).toHaveBeenCalledTimes(2);
   });
 
   it('ignores malformed generation annotations and continues reaping', async () => {
@@ -402,6 +503,8 @@ describe('Kubernetes sandbox against the API', () => {
       'The cluster has no capacity for the sandbox.'],
     [{ containerStatuses: [{ name: 'sandbox', state: { waiting: { reason: 'ImagePullBackOff', message: 'private' } } }] },
       'The cluster could not pull the sandbox image.'],
+    [{ conditions: [{ type: 'PodScheduled', status: 'True' }, { type: 'PodReadyToStartContainers', status: 'False' }] },
+      sandboxStart.gvisor],
   ] as const)('explains a pending pod at the deadline and removes it (%s)', async (status, message) => {
     phase = { phase: 'Pending', ...status };
     await expect(start()).rejects.toMatchObject({ code: 'sandbox.unavailable', message });

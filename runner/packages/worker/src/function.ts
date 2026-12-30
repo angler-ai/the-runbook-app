@@ -25,6 +25,9 @@ import { InternalError, type workerClients } from './clients.ts';
  */
 export const PLATFORM_RETRY_DELAYS_MS: readonly number[] = [1_000, 3_000];
 
+/** Connections released at the same time. The vault has a small database pool. */
+const RELEASE_BATCH = 4;
+
 export function functionFailure(failure: FunctionFailure, logs: string[] = [], exit_code?: number, summary: string = failure): Outcome {
   return {
     status: 'failed', outputs: {}, summary, logs, evidence: [],
@@ -115,6 +118,12 @@ export async function executeFunction(ctx: ExecutionContext, claims: GrantClaims
   const signal = AbortSignal.any([ctx.signal, wall]);
   const retry = <T>(call: () => Promise<T>, retryable: (error: unknown) => boolean) =>
     withPlatformRetry(call, retryable, retryDelaysMs, signal);
+  let mark = performance.now();
+  const timed = (phase: string) => {
+    const now = performance.now();
+    ctx.timed?.(phase, now - mark);
+    mark = now;
+  };
   let stage: 'artifact' | 'preparation' | 'sandbox' | 'execution' | { connection: string } = 'artifact';
   try {
     const artifact = await retry(() => clients.functionArtifact(ctx.stepRunId, ctx.claim, signal), passing);
@@ -135,12 +144,21 @@ export async function executeFunction(ctx: ExecutionContext, claims: GrantClaims
       return functionFailure('invalid_input');
     }
     compileOutputSchema(outputSchema);
+    timed('artifact');
     const connections = Object.values(target.execution.connections);
-    for (const binding of connections) {
-      stage = { connection: binding.connection_id };
-      await retry(() => clients.request('vault', '/internal/release', { signal, timeoutMs: 25_000,
-        body: { capability: ctx.capability(), credential_id: binding.connection_id, delivery: 'proxy' } }), passing);
+    for (let at = 0; at < connections.length; at += RELEASE_BATCH) {
+      const batch = connections.slice(at, at + RELEASE_BATCH);
+      // Every release settles before a failure ends the claim, so none starts after it.
+      const released = await Promise.allSettled(batch.map((binding) =>
+        retry(() => clients.request('vault', '/internal/release', { signal, timeoutMs: 25_000,
+          body: { capability: ctx.capability(), credential_id: binding.connection_id, delivery: 'proxy' } }), passing)));
+      const failed = released.findIndex(({ status }) => status === 'rejected');
+      if (failed >= 0) {
+        stage = { connection: batch[failed]!.connection_id };
+        throw (released[failed] as PromiseRejectedResult).reason;
+      }
     }
+    timed('release');
     stage = 'sandbox';
     const id = sandboxIdForClaim(claims);
     ctx.registerSandbox(id);
@@ -151,10 +169,12 @@ export async function executeFunction(ctx: ExecutionContext, claims: GrantClaims
       return explained('sandbox_unavailable', 'The sandbox controller answered for a different sandbox than this claim\'s.');
     }
     ctx.sandboxStarted();
+    timed('sandbox');
     stage = 'execution';
     const result = await clients.request<ExecResponse>('sandbox-ctl', `/internal/sandboxes/${id}/function`, {
       capability: ctx.capability(), signal, timeoutMs: remaining,
     });
+    timed('run');
 
     const redact = async (value: unknown) => {
       const clean = (entry: unknown) => redactValue(entry, localRedaction.redact, 0, true);
@@ -205,6 +225,7 @@ export async function executeFunction(ctx: ExecutionContext, claims: GrantClaims
     if (stage === 'execution') {
       return explained('sandbox_lost', `The sandbox controller stopped answering while the function ran, so it may have partly run${code}.`);
     }
-    return explained('sandbox_unavailable', `The sandbox controller could not start the function's sandbox${code}.`);
+    const reason = error instanceof InternalError && error.reason ? ` ${error.reason}` : '';
+    return explained('sandbox_unavailable', `The sandbox controller could not start the function's sandbox${code}.${reason}`);
   }
 }

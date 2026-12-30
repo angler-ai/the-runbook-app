@@ -319,6 +319,8 @@ export interface SandboxListenerResponse {
   ca_pem: string;
   /** The sandbox's credential variables: placeholders made by the gateway, or a real value where allowed. */
   env?: Record<string, string>;
+  /** Set when the step holds an `aws-keys` credential: stand-in keys and settings for the AWS CLI. Never a real value. */
+  aws_env?: Record<string, string>;
 }
 
 // api (scheduler and ledger)

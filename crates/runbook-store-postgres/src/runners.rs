@@ -165,7 +165,7 @@ pub(crate) async fn registry_status(
     let mut runners = Vec::new();
     for row in c
             .query(
-                "SELECT id, name, group_id, version, status, running, capacity, last_heartbeat_at_ms, kind, decision_v1, function_capability, function_seen_at_ms, function_catalog_since_ms, function_error, function_inactive_since_ms \
+                "SELECT id, name, group_id, version, status, running, capacity, last_heartbeat_at_ms, kind, decision_v1, function_capability, function_seen_at_ms, function_catalog_since_ms, function_error, function_inactive_since_ms, sandbox_isolation \
                  FROM runbook.runner_runners WHERE install_id = $1 ORDER BY id",
                 &[&install.id.as_str()],
             )
@@ -191,6 +191,11 @@ pub(crate) async fn registry_status(
                 running: u32_of(row.get(5)),
                 capacity: u32_of(row.get(6)),
                 decision_contract: (row.get::<_, bool>(9)).then_some(RUNNER_DECISION_CONTRACT),
+                sandbox_isolation: match row.get::<_, Option<&str>>(15) {
+                    Some("gvisor") => Some(SandboxIsolation::Gvisor),
+                    Some("standard") => Some(SandboxIsolation::Standard),
+                    _ => None,
+                },
                 last_heartbeat_at: row.get(7),
             });
         }
@@ -208,6 +213,14 @@ pub(crate) async fn registry_status(
             .await
             .map_err(store)?
             .get(0);
+    let warnings = if runners
+        .iter()
+        .any(|runner| runner.sandbox_isolation == Some(SandboxIsolation::Standard))
+    {
+        vec![STANDARD_ISOLATION_WARNING.to_owned()]
+    } else {
+        vec![]
+    };
     Ok(RunnerStatusView {
         install_id: Some(install.id),
         status: install_status(install.last_heartbeat_at_ms, now_ms),
@@ -217,6 +230,7 @@ pub(crate) async fn registry_status(
         groups,
         runners,
         queued_steps: Some(queued_steps as u64),
+        warnings,
         last_heartbeat_at: install.last_heartbeat_at_ms,
     })
 }
@@ -649,6 +663,7 @@ impl RunnerStore for PostgresRunners {
                 c.execute(
                     "UPDATE runbook.runner_runners SET status = $3, running = $4, capacity = $5, \
                      last_heartbeat_at_ms = $6, decision_v1 = $7, version = coalesce($8, version),
+                     sandbox_isolation = CASE WHEN $9::text IS NOT NULL THEN $14 ELSE coalesce($14, sandbox_isolation) END,
                      function_error = $13,
                      function_inactive_since_ms = CASE WHEN $3 <> 'ready' OR $5 = 0
                         THEN coalesce(function_inactive_since_ms, $6) END,
@@ -677,6 +692,7 @@ impl RunnerStore for PostgresRunners {
                         &function_capability,
                         &now_ms.saturating_sub(runbook_core::runners::HEARTBEAT_STALE_MS),
                         &runner.function_restrictions.is_some(), &restricted, &error,
+                        &runner.sandbox_isolation.map(SandboxIsolation::as_str),
                     ],
                 )
                 .await?;

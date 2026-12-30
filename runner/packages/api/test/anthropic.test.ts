@@ -9,7 +9,7 @@ import { createJsonServer, type Route, type RouteContext } from '@runbook/runner
 import { createLogger } from '@runbook/runner-shared/log';
 import { anthropicEnvironmentHash, anthropicEnvironmentParams } from '@runbook/runner-shared/anthropic-environment';
 import { createTestDatabase, hasTestDatabase, type TestDatabase } from '@runbook/runner-shared/test-utils/pg';
-import { loadCeiling, saveAgentVersion, type AgentConfig } from '../src/resources/agents.ts';
+import { checkAwsSandbox, loadCeiling, saveAgentVersion, type AgentConfig } from '../src/resources/agents.ts';
 import { anthropicResources } from '../src/resources/anthropic.ts';
 import { credentialLabels } from '../src/resources/gateway.ts';
 import { RunnerStates } from '../src/installation-heartbeat.ts';
@@ -475,6 +475,35 @@ describe.skipIf(!hasTestDatabase)('anthropic internal routes', () => {
     } finally {
       claims.agent_version = versionId;
       await admin.query(`UPDATE credentials SET sharing = '{"projects":"none"}', delivery = '["model"]' WHERE id = 'key'`);
+      await admin.query("UPDATE agents SET current_version_id = $1 WHERE id = 'a'", [versionId]);
+    }
+  });
+
+  it('aws_keys_need_a_self_hosted_sandbox', async () => {
+    const admin = db.admin();
+    await admin.query(`
+      INSERT INTO credentials(id,org_id,name,type,groups,sharing,status,delivery,label,config)
+        VALUES ('aws','org','AWS','aws-keys','["${GROUP}"]','{"projects":"all"}','active','["proxy"]','read',
+          '{"regions":["us-east-1"],"services":["logs"]}');
+      INSERT INTO environments(id,org_id,name) VALUES ('hosted','org','Hosted');
+      INSERT INTO environment_versions(id,environment_id,version,config) VALUES ('hosted_v1','hosted',1,'{"sandbox":"self_hosted"}');
+    `);
+    const config = { profiles: ['p1'], credentials: [{ credential_id: 'aws', delivery: 'proxy' as const }],
+      environment_id: 'env', environment_version_id: 'envv', egress: [{ host: 'logs.us-east-1.amazonaws.com', label: 'read' as const }],
+      limits: { max_cost_usd: 2, max_tokens: 10_000, timeout_s: 600 } };
+    try {
+      // Saving is refused in the cloud sandbox, and fine in a self-hosted one.
+      await expect(checkAwsSandbox(pool, 'org', GROUP, config))
+        .rejects.toMatchObject({ status: 422, code: 'agent.aws_keys_unsupported_cloud' });
+      await expect(checkAwsSandbox(pool, 'org', GROUP, { ...config, environment_version_id: 'hosted_v1' })).resolves.toBeUndefined();
+      await expect(checkAwsSandbox(pool, 'org', GROUP, { ...config, credentials: [] })).resolves.toBeUndefined();
+      // A version saved around the check is still named to the coordinator, which fails the step.
+      await admin.query(`INSERT INTO agent_versions(id,agent_id,version,config,ceiling,created_by) VALUES
+        ('aws_cloud','a',901,$1,'{}','user')`, [JSON.stringify(config)]);
+      claims.agent_version = 'aws_cloud';
+      expect((await step()).body).toMatchObject({ unsigned_aws_credentials: ['aws'] });
+    } finally {
+      claims.agent_version = versionId;
       await admin.query("UPDATE agents SET current_version_id = $1 WHERE id = 'a'", [versionId]);
     }
   });

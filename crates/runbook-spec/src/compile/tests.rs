@@ -66,6 +66,50 @@ fn restore_rechecks_invariants_and_templates() {
     assert_eq!(error[0].code, "spec.snapshot_pins_mismatch");
 }
 #[test]
+fn skill_paths_must_stay_in_the_project_but_stored_versions_restore() {
+    let compile = |path: &str| {
+        let source = json!({"apiVersion":"therunbook.app/v1","kind":"Runbook","metadata":{"id":"t","title":"T"},
+            "spec":{"skills":{"a/b":path},"steps":[{"id":"s","title":"S","skill":"a/b"}]}});
+        let mut context = CompileContext::default();
+        context.skills.insert(path.into(), [1; 32]);
+        crate::compile(&crate::parse(&source.to_string()).unwrap(), &context)
+    };
+    for path in ["./skills/x", "skills/x", "x..y", "skill://x"] {
+        compile(path).unwrap();
+    }
+    for path in [
+        "../other/skills/x",
+        "./../x",
+        "skills/../../x",
+        "/skills/x",
+        "skills//x",
+        "skills\\x",
+        "..",
+        "",
+    ] {
+        let found = compile(path).unwrap_err();
+        assert_eq!(found[0].code, SKILL_PATH, "{path}");
+        assert_eq!(found[0].path, "/spec/skills/a~1b");
+        assert!(
+            found[0]
+                .message
+                .as_ref()
+                .unwrap()
+                .contains(&format!("{path:?}")),
+            "{found:?}"
+        );
+    }
+    // A version published before this check.
+    let bytes = changed(|s| {
+        s.ir.skills.insert("old".into(), "../other/skills/x".into());
+        s.hash = crate::semantic::hash(&s.ir, &pins(&s.bindings, &s.project_variables));
+    });
+    assert_eq!(
+        restore(&bytes).unwrap().ir().skills["old"],
+        "../other/skills/x"
+    );
+}
+#[test]
 fn restore_ignores_source_as_authority() {
     let original = fixture();
     let bytes = changed(|s| {

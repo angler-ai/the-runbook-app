@@ -18,6 +18,13 @@ fn read_agents<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Vec<AgentDirectoryEntry>, D::Error> {
     serde_json::from_value(serde_json::Value::deserialize(d)?).map_err(serde::de::Error::custom)
 }
+pub(crate) fn refusal_message(code: &str) -> &'static str {
+    if code == "test.connection_unverified" {
+        "Connection access could not be verified."
+    } else {
+        "This step needs write access."
+    }
+}
 impl DraftTest {
     /// Check every declared task and approval, including nested bodies,
     /// against the same pinned hosts and network limits as runtime refusal.
@@ -55,6 +62,29 @@ impl DraftTest {
                 column: None,
             })
         })
+    }
+
+    /// Steps this test would block, in runbook order. Steps inside a called
+    /// runbook are not listed.
+    pub fn blocked_steps(
+        &self,
+        ir: &runbook_spec::ir::NormalizedRunbook,
+    ) -> Vec<runbook_model::DraftTestBlock> {
+        let mut nodes = vec![];
+        crate::tree::collect(&ir.steps, &mut nodes);
+        crate::tree::collect(&ir.finally, &mut nodes);
+        nodes
+            .into_iter()
+            .filter_map(|node| {
+                let code = self.refusal(&node.kind)?;
+                Some(runbook_model::DraftTestBlock {
+                    step_id: node.id.clone(),
+                    title: node.title.clone().unwrap_or_else(|| node.id.clone()),
+                    code: code.into(),
+                    message: refusal_message(code).into(),
+                })
+            })
+            .collect()
     }
 
     pub fn pinned(&self, entry: &AgentDirectoryEntry) -> bool {

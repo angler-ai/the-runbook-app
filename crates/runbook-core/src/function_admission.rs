@@ -543,6 +543,7 @@ mod tests {
                 running: 0,
                 capacity: 1,
                 decision_contract: None,
+                sandbox_isolation: None,
                 last_heartbeat_at: Some(100_000),
                 function_seen_at: Some(100_000),
                 function_inactive_since: None,

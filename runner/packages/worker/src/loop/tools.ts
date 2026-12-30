@@ -71,7 +71,7 @@ export function workspaceTools(clients: Clients, ctx: ExecutionContext, id: stri
     method: 'PUT', body: { content }, capability: ctx.capability(), signal,
   });
   return [{
-    name: 'shell', description: 'Run a shell command in /workspace',
+    name: 'shell', description: 'Run a shell command in /workspace. If the network proxy answers 403, curl -v shows which Runbook setting blocks the host. Report it.',
     schema: stringSchema(['command']), call: (args, signal) => exec(['/bin/sh', '-c', arg(args, 'command')], signal),
   }, {
     name: 'read', description: 'Read a text file from /workspace',

@@ -16,4 +16,4 @@ The Runbook is open source, owned by Angler AI, Inc., in two parts.
 
 **Contributing.** Contributions are accepted under a contributor license agreement with Angler AI, Inc., so the project can be relicensed if needed. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Third-party code keeps its own license: `vendor/cel-core` is MIT OR Apache-2.0.
+Third-party code keeps its own license: `vendor/cel-core` is MIT OR Apache-2.0. The runner sandbox image includes the AWS CLI (Apache-2.0); see [NOTICE](NOTICE).

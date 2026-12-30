@@ -27,7 +27,7 @@ import { checkRunnerPolicy, denialReason, notAllowed, ReleaseDenied } from './po
 import type { OAuthAccessService } from './oauth/access.ts';
 import { unavailable } from './oauth/state.ts';
 import type { SecretStore } from './secrets.ts';
-import { groupAllowed } from './types/index.ts';
+import { groupAllowed, material } from './types/index.ts';
 import { ATTACHED_VERTEX_FIELD, checkVertexPolicy, type VertexIdentity } from './vertex-identity.ts';
 
 export const RENEW_AT_FRACTION = 0.7;
@@ -492,7 +492,7 @@ export class Renewer {
             delivery: r.delivery,
             credential_type: opened.credential.type,
             binding: opened.binding,
-            material: { fields: { [opened.field]: opened.value.toString('utf8') } },
+            material: material(opened.credential.type, opened.field, opened.value),
             expires_at: new Date(claims.exp * 1000).toISOString(),
           });
         } finally {

@@ -21,6 +21,8 @@ export function secretFieldValues(release: Pick<MaterialPush, 'delivery' | 'mate
     ...Object.values(CREDENTIAL_TYPES).filter((type) => type.deliveries.includes(release.delivery))
       .flatMap((type) => type.secretFields.map(({ name }) => fields[name] ?? '')),
     ...(release.delivery === 'model' && fields.access_token ? [fields.access_token] : []),
+    // The vault splits an `aws-keys` pair into its halves.
+    ...(release.delivery === 'proxy' ? [fields.access_key_id ?? '', fields.secret_access_key ?? ''] : []),
     ...(oauth ? [oauth.access_token] : []),
   ].filter((value) => value.length > 0);
 }

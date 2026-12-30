@@ -591,11 +591,11 @@ function RunPage({
   const failedId = doc.sections[failureIndex]?.step_run_id;
   const terminalReason = stoppedBecause(header.terminal_reason);
   const reason = failure?.summary?.trim() || terminalReason || 'No reason recorded.';
-  const skipped = header.steps.filter(
-    (s) =>
-      s.status === 'skipped' &&
-      (tree ? tree.steps.some((node) => node.id === s.path) : !s.path.includes('.')),
-  ).length;
+  const topLevel = header.steps.filter((s) =>
+    tree ? tree.steps.some((node) => node.id === s.path) : !s.path.includes('.'),
+  );
+  const skipped = topLevel.filter((s) => s.status === 'skipped').length;
+  const cancelled = topLevel.filter((s) => s.status === 'cancelled').length;
   const renderSection = (section: (typeof doc.sections)[number], index: number) => (
     <SectionWithLogs
       projectId={doc.header.project_id}
@@ -927,6 +927,8 @@ function RunPage({
                       me={me.data}
                       capabilities={caps}
                       runPaused={header.status === 'paused'}
+                      skipped={skipped}
+                      cancelled={cancelled}
                     />
                   )}
                   {view === 'checklist' ? landing : null}

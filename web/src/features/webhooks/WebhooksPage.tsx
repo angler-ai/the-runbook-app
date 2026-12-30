@@ -327,7 +327,7 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
         actions={
           canManage ? (
             <Button onClick={() => setCreateOpen(true)}>
-              <Plus className="size-4 mr-1.5" aria-hidden="true" />
+              <Plus className="size-4" aria-hidden="true" />
               <span>Add webhook</span>
             </Button>
           ) : undefined
@@ -411,7 +411,7 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
             action={
               canManage ? (
                 <Button onClick={() => setCreateOpen(true)} className="mt-2">
-                  <Plus className="size-4 mr-1.5" aria-hidden="true" />
+                  <Plus className="size-4" aria-hidden="true" />
                   <span>Add webhook</span>
                 </Button>
               ) : undefined
@@ -511,7 +511,7 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
                             title="Send a test ping"
                             aria-label={`Send test event to ${activeWebhook.name}`}
                           >
-                            <Send className="size-3.5 mr-1" aria-hidden="true" />
+                            <Send className="size-3.5" aria-hidden="true" />
                             <span>Test</span>
                           </Button>
                           <Button
@@ -521,7 +521,7 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
                             title="Rotate signing secret"
                             aria-label={`Rotate secret for ${activeWebhook.name}`}
                           >
-                            <KeyRound className="size-3.5 mr-1" aria-hidden="true" />
+                            <KeyRound className="size-3.5" aria-hidden="true" />
                             <span>Rotate secret</span>
                           </Button>
                           <Button
@@ -530,7 +530,7 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
                             onClick={() => setEditing(true)}
                             aria-label={`Edit ${activeWebhook.name}`}
                           >
-                            <Pencil className="size-3.5 mr-1" aria-hidden="true" />
+                            <Pencil className="size-3.5" aria-hidden="true" />
                             <span>Edit</span>
                           </Button>
                           <Button
@@ -573,7 +573,7 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
                         className="text-xs self-start sm:self-auto"
                       >
                         <RotateCw
-                          className={`size-3.5 mr-1.5 ${deliveriesQuery.isFetching ? 'animate-spin' : ''}`}
+                          className={`size-3.5 ${deliveriesQuery.isFetching ? 'animate-spin' : ''}`}
                           aria-hidden="true"
                         />
                         <span>Refresh</span>
@@ -729,7 +729,7 @@ export function WebhooksPage({ projectId: propProjectId }: { projectId?: string 
                           </>
                         ) : (
                           <>
-                            <RotateCw className="size-3.5 mr-1.5" aria-hidden="true" />
+                            <RotateCw className="size-3.5" aria-hidden="true" />
                             <span>Redeliver</span>
                           </>
                         )}

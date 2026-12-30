@@ -233,6 +233,65 @@ test('runner requires typed IDs, separate sandbox namespace, a runtime class, an
   }
 });
 
+const controllerEnv = (docs) => Object.fromEntries(resource(docs, 'Deployment', 'pilot-runbook-sandbox-ctl')
+  .spec.template.spec.containers[0].env.map(({ name, value }) => [name, value]));
+const sandboxRules = (docs) => resource(docs, 'ValidatingAdmissionPolicy', 'trusted-pilot-runbook-sandbox').spec.validations;
+
+test('sandbox isolation stays on gVisor unless it is exactly standard', { skip }, () => {
+  const explicit = structuredClone(native);
+  explicit.runner.sandbox.isolation = 'gvisor';
+  const expected = render(native);
+  assert.deepEqual(render(explicit), expected);
+  assert.equal(controllerEnv(expected).RUNNER_SANDBOX_ISOLATION, 'gvisor');
+  assert.equal(controllerEnv(expected).RUNNER_SANDBOX_RUNTIME_CLASS, 'runsc-isolated');
+  // helm upgrade --reuse-values from a chart without the setting has no value.
+  const missing = structuredClone(native);
+  missing.runner.sandbox.isolation = null;
+  assert.deepEqual(render(missing), expected);
+  for (const value of ['', 'Standard', 'none', 'runc', false, true]) {
+    const values = structuredClone(native);
+    values.runner.sandbox.isolation = value;
+    assert.throws(() => helm(values), undefined, JSON.stringify(value));
+  }
+});
+
+test('standard isolation changes only the runtime rule and the scheduling', { skip }, () => {
+  const values = structuredClone(native);
+  delete values.runner.sandbox.runtimeClass;
+  const gvisor = render(values);
+  values.runner.sandbox.isolation = 'standard';
+  const docs = render(values);
+  const env = controllerEnv(docs);
+  assert.equal(env.RUNNER_SANDBOX_ISOLATION, 'standard');
+  assert.equal(env.RUNNER_SANDBOX_ADMISSION_POLICY, 'trusted-pilot-runbook-sandbox');
+  for (const name of ['RUNTIME_CLASS', 'NODE_SELECTOR', 'TOLERATIONS']) assert.equal(env[`RUNNER_SANDBOX_${name}`], undefined);
+  const rules = sandboxRules(docs);
+  const before = sandboxRules(gvisor);
+  const changed = rules.filter((rule, index) => rule.expression !== before[index].expression);
+  assert.equal(rules.length, before.length);
+  assert.equal(changed.length, 1);
+  assert.match(changed[0].expression, /^!has\(object\.spec\.runtimeClassName\) &&/);
+  assert.equal(changed[0].expression.replace('!has(object.spec.runtimeClassName)', ''),
+    before.find(({ message }) => message === changed[0].message).expression
+      .replace("has(object.spec.runtimeClassName) && object.spec.runtimeClassName == 'gvisor'", ''));
+  const others = (list) => list.filter(({ kind, metadata }) => !['ValidatingAdmissionPolicy'].includes(kind) &&
+    !(kind === 'Deployment' && metadata.name === 'pilot-runbook-sandbox-ctl'));
+  assert.deepEqual(others(docs), others(gvisor));
+
+  Object.assign(values.runner.sandbox, { nodeSelector: { pool: 'sandboxes' }, tolerations: [{ key: 'sandbox', value: 'yes' }], spareSlots: 1 });
+  const placed = render(values);
+  assert.deepEqual(JSON.parse(controllerEnv(placed).RUNNER_SANDBOX_NODE_SELECTOR), { pool: 'sandboxes' });
+  assert.deepEqual(JSON.parse(controllerEnv(placed).RUNNER_SANDBOX_TOLERATIONS), [{ key: 'sandbox', value: 'yes' }]);
+  assert.ok(sandboxRules(placed).some(({ message }) => message === 'Pod must select the configured sandbox nodes.'));
+  const spare = resource(placed, 'Deployment', 'pilot-runbook-spare').spec.template.spec;
+  assert.equal(spare.runtimeClassName, undefined);
+  assert.deepEqual(spare.nodeSelector, { pool: 'sandboxes' });
+  assert.deepEqual(spare.tolerations, [{ key: 'sandbox', operator: 'Equal', value: 'yes', effect: 'NoSchedule' }]);
+
+  values.runner.sandbox.runtimeClass = 'kata';
+  assert.throws(() => helm(values), /runner\.sandbox\.runtimeClass applies only/);
+});
+
 const gke = (file) => readFileSync(new URL(`../../deploy/terraform/gcp-gke/${file}.tf`, import.meta.url), 'utf8');
 const assignments = (source) => [...source.matchAll(/(?:^\s+|\{ )([A-Z][A-Z_]+)\s*=/gm)].map(([, name]) => name);
 const sorted = (names) => [...new Set(names)].sort();
@@ -320,7 +379,8 @@ test('Helm and GKE retain the same directed peer graph and per-role env-name set
         expected.add('RUNNER_KEK_LOCAL_FILE');
       }
       if (role === 'sandbox-ctl') {
-        for (const name of ['RUNNER_SANDBOX_RUNTIME_CLASS', 'RUNNER_SANDBOX_ADMISSION_POLICY']) expected.add(name);
+        // GKE leaves the isolation unset, which the controller reads as gvisor.
+        for (const name of ['RUNNER_SANDBOX_RUNTIME_CLASS', 'RUNNER_SANDBOX_ADMISSION_POLICY', 'RUNNER_SANDBOX_ISOLATION']) expected.add(name);
       }
       if (role === 'gateway') expected.add('GATEWAY_SANDBOX_HOST');
       if (role.startsWith('anthropic')) expected.add('RUNNER_ANTHROPIC_PLATFORM');

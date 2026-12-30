@@ -23,6 +23,8 @@ release=enrolled
 owner=owner@example.test
 host=enrolled-origin.runbook-edge.svc.cluster.local
 origin=https://$host:8443
+isolation=${SANDBOX_ISOLATION:-gvisor}
+export NODE_FUNCTION_IMAGE=${NODE_FUNCTION_IMAGE:-}
 export CORE_IMAGE RUNNER_IMAGE SANDBOX_IMAGE FUNCTION_IMAGE
 kubectl create namespace enrolled
 kubectl label namespace enrolled pod-security.kubernetes.io/enforce=restricted
@@ -33,12 +35,15 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: baseline-deny, namespace: enrolled-sandboxes}
 spec: {podSelector: {}, policyTypes: [Ingress, Egress]}
----
+YAML
+if [[ "$isolation" == gvisor ]]; then
+  kubectl apply -f - <<'YAML'
 apiVersion: node.k8s.io/v1
 kind: RuntimeClass
 metadata: {name: gvisor}
 handler: runsc
 YAML
+fi
 
 if [[ -n "${RUNBOOK_BIN:-}" ]]; then
   "$RUNBOOK_BIN" runner secrets generate --target kubernetes --release "$release" --namespace enrolled \
@@ -144,7 +149,11 @@ const value = {
     name: 'python@3.12', image: e.FUNCTION_IMAGE, status: 'available', default: true,
     pin: { environment_id: 'builtin:python@3.12', environment_version: 301, profile: 'python@3.12', release: '3.12.16', image_digest: e.FUNCTION_IMAGE.split('@')[1] },
     runtime: { profile: 'python@3.12', release: '3.12.16', interpreter_path: '/usr/local/bin/python3' },
-  }] } },
+  }, ...(e.NODE_FUNCTION_IMAGE ? [{
+    name: 'node@26', image: e.NODE_FUNCTION_IMAGE, status: 'available', default: true,
+    pin: { environment_id: 'builtin:node@26', environment_version: 301, profile: 'node@26', release: '26.8.1', image_digest: e.NODE_FUNCTION_IMAGE.split('@')[1] },
+    runtime: { profile: 'node@26', release: '26.8.1', interpreter_path: '/usr/local/bin/node' },
+  }] : [])] } },
   core: { origin: e.SMOKE_ORIGIN, database: { url: { name: 'enrolled-core-db', key: 'url' } } },
   runner: {
     coreCA: { name: 'enrolled-origin-ca', key: 'ca.crt' },
@@ -167,7 +176,18 @@ value.network.coreOrigin = value.network.edge;
 console.log(JSON.stringify(value));
 JS
 args=(deploy/helm/runbook --namespace enrolled -f "$tmp/values.json" -f "$tmp/bundle/values.json")
+if [[ "$isolation" == standard ]]; then
+  # Without gVisor the default install must refuse to run and name the setting.
+  helm upgrade --install "$release" "${args[@]}" --timeout 4m
+  for ((attempt=1; attempt<=60; attempt++)); do
+    if kubectl -n enrolled logs deploy/enrolled-runbook-sandbox-ctl --tail=20 2>/dev/null | grep -F 'runner.sandbox.isolation'; then break; fi
+    if [[ "$attempt" == 60 ]]; then echo 'The default mode did not refuse a cluster without gVisor' >&2; exit 1; fi
+    sleep 2
+  done
+  args+=(--set runner.sandbox.isolation=standard)
+fi
 helm upgrade --install "$release" "${args[@]}" --wait --timeout 4m
+kubectl -n enrolled logs deploy/enrolled-runbook-sandbox-ctl | grep -F "sandbox isolation is $isolation"
 
 core=(kubectl -n enrolled exec deploy/enrolled-runbook-core -c core)
 "${core[@]}" -i -- runbook-server bootstrap --owner-email "$owner" --enrollment-plan-stdin \

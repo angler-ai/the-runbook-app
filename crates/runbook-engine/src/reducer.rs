@@ -1284,11 +1284,7 @@ pub fn apply(
                     }
                     step.status = StepStatus::Failed;
                     step.finished_at_ms = Some(envelope.at_ms);
-                    let why = if code == "test.connection_unverified" {
-                        "Connection access could not be verified."
-                    } else {
-                        "This step needs write access."
-                    };
+                    let why = crate::draft_test::refusal_message(code);
                     step.summary = Some(format!(
                         "{code}: {why} Choose a read-only connection and test the draft again."
                     ));

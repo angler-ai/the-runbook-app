@@ -1586,6 +1586,27 @@ test.each([
   },
 );
 
+test.each([
+  ['standard', 'No gVisor', ['Sandboxes share the kernel of their node.']],
+  ['gvisor', 'gVisor', undefined],
+] as const)('runner overview shows %s isolation', async (isolation, label, warnings) => {
+  const { runners } = fixture.fixtureStatus;
+  openPage('/runner/overview', undefined, proxyReads, {
+    ...fixture.fixtureStatus,
+    runners: runners.map((runner) => ({ ...runner, sandbox_isolation: isolation })),
+    ...(warnings && { warnings: [...warnings] }),
+  });
+  const heading = await screen.findByRole('heading', { name: 'Runner health' });
+  expect(
+    await within(heading.closest('section')!).findByText(new RegExp(` · ${label}$`)),
+  ).toBeVisible();
+  if (warnings) {
+    const attention = screen.getByRole('heading', { name: 'Needs attention' });
+    expect(within(attention.closest('section')!).getByText(warnings[0])).toBeVisible();
+  } else expect(screen.queryByText(/share the kernel/)).toBeNull();
+  await expectNoAxeViolations(document.body);
+});
+
 test.each([true, false])(
   'allowed projects uses the runner display name (all projects: %s)',
   async (allProjects) => {

@@ -228,6 +228,20 @@ fn inspect(report: &mut Report, env: &Env, org: Option<&str>, install: Option<&s
         return;
     }
 
+    for warning in status["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        report.add(
+            Status::Warn,
+            "Sandbox isolation",
+            warning,
+            "Use nodes with gVisor and set runner.sandbox.isolation to gvisor, or keep sandboxes on separate nodes.",
+            ADMIN,
+        );
+    }
     let mut kinds = BTreeSet::new();
     let now = chrono::Utc::now().timestamp_millis();
     let runners = status["runners"].as_array().map_or(&[][..], Vec::as_slice);

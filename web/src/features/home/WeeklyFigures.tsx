@@ -101,10 +101,10 @@ export function WeeklyFigures({ projectId, now }: { projectId: string; now: numb
   return (
     <section
       aria-label="Weekly figures"
-      className={`grid min-w-0 gap-4 ${showSpend ? 'md:grid-cols-3' : 'sm:grid-cols-2'}`}
+      className={`grid min-w-0 gap-4 ${showSpend ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}
     >
       {recent.isError ? (
-        <div className="rounded-lg bg-surface p-4 ring-1 ring-edge md:col-span-2">
+        <div className="rounded-lg bg-surface p-4 ring-1 ring-edge sm:col-span-2">
           <Retry onRetry={() => void recent.refetch()} />
         </div>
       ) : (
@@ -151,7 +151,7 @@ export function WeeklyFigures({ projectId, now }: { projectId: string; now: numb
             {!data ? (
               <Skeleton className="h-8 w-16" />
             ) : !data.complete ? (
-              <span className="text-base font-medium tracking-normal">At least {succeeded}</span>
+              `At least ${succeeded}`
             ) : finished.length ? (
               percent(succeeded / finished.length)
             ) : (

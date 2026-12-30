@@ -12,7 +12,7 @@ import { cn } from '../../ui/primitives/cn';
 import { Input } from '../../ui/primitives/input';
 import { slugify } from '../runbooks/catalog';
 import { findRunbookBySlug, useRunbookCatalog } from '../runbooks/hooks';
-import { AgentCreatePanel } from '../runbooks/RunbooksEmpty';
+import { AgentSetupSteps } from '../runbooks/AgentSetup';
 import { paletteEntry } from './kinds';
 import { RUNBOOK_ID } from './ids';
 import { useSlackTemplate } from './useSlackTemplate';
@@ -194,7 +194,7 @@ export function NewRunbookForm({
 
       {way === 'agent' ? (
         <div className="grid gap-3">
-          <AgentCreatePanel origin={origin} project={projectRef} />
+          <AgentSetupSteps origin={origin} project={projectRef} />
           <p className="text-sm text-fg-muted">
             The agent’s draft appears in the runbook list; open it there to review and publish.
           </p>

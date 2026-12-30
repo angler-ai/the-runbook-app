@@ -265,14 +265,15 @@ pub(crate) async fn slack_issue(
     use runbook_core::authoring::SlackAppIssue;
     let row = c
         .query_opt(
-            "SELECT disabled,follow_ups FROM runbook.slack_app
-        WHERE org_id=$1 AND slug=$2 AND (projects IS NULL OR $3=ANY(projects))",
+            "SELECT disabled,follow_ups,(projects IS NULL OR $3=ANY(projects))
+        FROM runbook.slack_app WHERE org_id=$1 AND slug=$2",
             &[&scope.org_id.as_str(), &app, &scope.project_id.as_str()],
         )
         .await
         .map_err(db)?;
     Ok(match row {
         None => Some(SlackAppIssue::Unavailable),
+        Some(row) if !row.get::<_, bool>(2) => Some(SlackAppIssue::ProjectNotAllowed),
         Some(row) if row.get::<_, bool>(0) => Some(SlackAppIssue::Disabled),
         Some(row) if follow_ups && !row.get::<_, bool>(1) => Some(SlackAppIssue::FollowUpsOff),
         _ => None,

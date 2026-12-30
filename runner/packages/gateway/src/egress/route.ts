@@ -125,7 +125,8 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
     ({ proxy_url, listener_secret, ca_pem });
   // Only the creating call gets the sandbox's credential variables.
   const created = (listener: Awaited<ReturnType<typeof sandboxListener>>, variables: unknown) =>
-    ({ ...details(listener), ...(variables !== undefined && { env: listener.env }) });
+    ({ ...details(listener), ...(variables !== undefined && { env: listener.env }),
+      ...(Object.keys(listener.awsEnv).length && { aws_env: listener.awsEnv }) });
 
   const route: Route = {
     method: 'POST', path: '/internal/sandboxes', callers: ['sandbox-ctl'],

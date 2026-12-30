@@ -37,14 +37,18 @@ export async function main(): Promise<void> {
   const execute = claimExecutor(config, clients, verifier, image, { redaction });
   const worker = admissionLoop(capacity, clients.admit, (item, signal) => withStep(item.step_run_id, () =>
     inSpan('runner.step', async () => {
+      let timings: Record<string, number> = {};
       const finished = await runClaim(item, {
         ...clients,
         onCapacityWait: worker.capacityWait,
+        // The next step is ready now; this one keeps its slot until it closes.
+        onReported: worker.wake,
+        onTimings: (phases) => { timings = phases; },
         onSlotReleaseFailure: (error) => log.warn('scheduler slot release incomplete', workerFailure(error)),
         onSandboxTeardownFailure: (error) => log.error('sandbox teardown failed', workerFailure(error)),
         execute,
       }, signal);
-      if (finished) log.info('runner step finished');
+      if (finished) log.info('runner step finished', timings);
       return finished;
     })), (error) => log.error('worker admission or teardown failed', workerFailure(error)));
   const server = createJsonServer({ log, decisionSupport: true,

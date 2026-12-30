@@ -3,6 +3,7 @@ import {bindingHash,canonicalJson} from '@runbook/runner-shared/binding';
 import { recordDenial } from './denials.ts';
 import { securityEvent } from '@runbook/runner-shared/security-event';
 import { verifyModelProfile } from './profile-verification.ts';
+import { AWS_KEYS, awsFunctionPolicy } from '@runbook/runner-shared/aws-services';
 import { parseRequestPolicy } from '@runbook/runner-shared/request-policy';
 import type { ReviewedConnection } from '@runbook/runner-shared/gateway-claim';
 import { gatewayClaim } from '@runbook/runner-shared/gateway-claim';
@@ -19,7 +20,7 @@ import { environmentCredentialId, isCredentialFile } from '@runbook/runner-share
 import type { SandboxCredentialVariable, SandboxEnvironment } from '@runbook/runner-shared/contracts/environments';
 import { appendAudit } from '@runbook/runner-shared/audit';
 import { CREDENTIAL_TYPES, type CredentialType } from '@runbook/runner-shared/credential-types';
-import { approvedImage, clusterApproved, environmentPin, registryList, seedEnvironment } from './environments.ts';
+import { approvedImage, clusterApproved, environmentPin, registryList, sandboxImage, seedEnvironment } from './environments.ts';
 import { sharedWith, validateEgress, type AgentConfig } from './agents.ts';
 
 function denied(): never {
@@ -79,7 +80,7 @@ export async function functionBindingsForProject(pool: pg.Pool | pg.PoolClient, 
      JOIN credentials c ON c.org_id = $3
      WHERE g.group_id = $1 AND g.kind = 'native' AND (g.all_projects OR g.projects ? $2)
        AND c.status = 'active' AND c.storage = 'runbook' AND c.delivery ? 'proxy'
-       AND c.binding ? 'request_policy' AND ($4 OR NOT (c.binding ? 'auth_placement')) AND c.binding_hash IS NOT NULL
+       AND (c.binding ? 'request_policy' OR c.type = 'aws-keys') AND ($4 OR NOT (c.binding ? 'auth_placement')) AND c.binding_hash IS NOT NULL
        AND (c.sharing->>'projects' = 'all' OR c.sharing->'projects' ? $2)
        AND (c.groups = '"all"'::jsonb OR c.groups ? g.group_id)
        AND NOT EXISTS (SELECT 1 FROM environment_versions ev WHERE ev.config->>'environment_key_credential_id' = c.id)
@@ -94,10 +95,12 @@ export async function functionBindingsForProject(pool: pg.Pool | pg.PoolClient, 
     seen.add(name);
     // A policy this release cannot read (one a newer runner wrote before a
     // rollback) leaves only that connection unpublished, not the whole group.
+    // The gateway classifies AWS requests itself: publish the equivalent rules.
+    const request_policy = credentialType === AWS_KEYS ? awsFunctionPolicy(label) : binding.request_policy;
     let routes;
-    try { ({ routes } = parseRequestPolicy(binding.request_policy)); } catch { continue; }
+    try { ({ routes } = parseRequestPolicy(request_policy)); } catch { continue; }
     // Do not publish Secret Manager references or secret metadata.
-    const { hosts, request_policy, type, mode, service_account, audience, scopes, header_name, header_format, auth_placement } = binding;
+    const { hosts, type, mode, service_account, audience, scopes, header_name, header_format, auth_placement } = binding;
     const {hosts:_hosts,request_policy:_policy,...remaining}=binding;
     const comparison=heartbeat && comparisonKey && credentialType && bindingHash(credentialType,binding).toString('hex')===fingerprint
       ? {version:1,connection_id:id,fingerprint,remaining:createHmac('sha256',comparisonKey).update(canonicalJson(['runbook.binding.v1',orgId,id,credentialType,remaining])).digest('hex')}
@@ -105,7 +108,8 @@ export async function functionBindingsForProject(pool: pg.Pool | pg.PoolClient, 
     bindings.set(name, {
       pin: { connection_id: id, fingerprint, privilege: label, permits_mutation: routes.some(({ effect }) => effect !== 'read') },
       rules: { ...(comparison&&{_comparison:comparison}), hosts, request_policy, ...(auth_placement !== undefined && { auth_placement }), ...(typeof header_name === 'string' && { header_name, header_format }),
-        ...(type === 'google-identity' && { type, mode, service_account, ...(typeof audience === 'string' && { audience }), ...(Array.isArray(scopes) && { scopes }) }) },
+        ...(type === 'google-identity' && { type, mode, service_account, ...(typeof audience === 'string' && { audience }), ...(Array.isArray(scopes) && { scopes }) }),
+        ...(type === AWS_KEYS && { type, regions: binding.regions, services: binding.services }) },
     });
   }
   const result = Object.fromEntries(bindings);
@@ -187,7 +191,7 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
       if (config.environment_version_id) denied();
       return undefined;
     }
-    const { config: environment, image_digest } = pinnedEnvironment;
+    const { config: environment } = pinnedEnvironment;
     const entries = Object.entries(environment.credential_env);
     const allowed = entries.length ? await labels(claims, config, 'proxy') : {};
     const permitted = entries.filter(([, entry]) => allowsCredential(allowed, environmentCredentialId(entry), claims.destructive));
@@ -208,7 +212,7 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
         ...((file || credential.hostless) && { placeholder: false as const }), ...(file && { file }) }];
     });
     return {
-      image: image_digest, custom: environment.image !== null,
+      image: await sandboxImage(pool, orgId, pinnedEnvironment), custom: environment.image !== null,
       size: config.sandbox?.size ?? (config.environment_version_id ? environment.size : groupSize),
       env: environment.env,
       credential_names: variables.filter(({ placeholder }) => placeholder !== false).map(({ name }) => name),
@@ -385,15 +389,15 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
         const pins = Object.values(context.function.execution.connections);
         const config = { credentials: pins.map((pin) => ({ credential_id: pin.connection_id, delivery: 'proxy' })) } as AgentConfig;
         const eligible = await labels({ ...claims, connections: pins.map((pin) => pin.connection_id) }, config, 'proxy');
-        const { rows } = await pool.query<{ id: string; fingerprint: string; binding: { hosts?: string[]; request_policy?: unknown } }>(
-          `SELECT id, encode(binding_hash, 'hex') AS fingerprint, binding FROM credentials WHERE id = ANY($1::text[])`,
+        const { rows } = await pool.query<{ id: string; fingerprint: string; type: string; binding: { hosts?: string[]; request_policy?: unknown } }>(
+          `SELECT id, type, encode(binding_hash, 'hex') AS fingerprint, binding FROM credentials WHERE id = ANY($1::text[])`,
           [Object.keys(eligible)]);
         const declared: Record<string, 'read' | 'write'> = {};
         const credentialLabels: Record<string, Label> = {};
         const bindingHashes: Record<string, string> = {};
         for (const row of rows) {
           const pin = pins.find((pin) => pin.connection_id === row.id && pin.fingerprint === row.fingerprint);
-          if (!pin || !row.binding.request_policy || pin.privilege !== eligible[row.id] ||
+          if (!pin || (!row.binding.request_policy && row.type !== AWS_KEYS) || pin.privilege !== eligible[row.id] ||
               (context.readOnly && pin.privilege !== 'read') || (pin.privilege === 'destructive' && !claims.destructive)) continue;
           credentialLabels[row.id] = pin.privilege;
           bindingHashes[row.id] = row.fingerprint;
@@ -418,7 +422,8 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
       const credentialLabels = await labels(claims, config, 'proxy');
       const real = context.keyed ? [] : await envValues(claims, config, credentialLabels);
       const { rows: bindings } = Object.keys(credentialLabels).length ? await pool.query<{ id: string; hash: string; name: string }>(
-        `SELECT id, encode(binding_hash, 'hex') AS hash, name FROM credentials WHERE id = ANY($1::text[]) AND binding ? 'request_policy'`,
+        `SELECT id, encode(binding_hash, 'hex') AS hash, name FROM credentials WHERE id = ANY($1::text[])
+           AND (binding ? 'request_policy' OR type = 'aws-keys')`,
         [Object.keys(credentialLabels)]) : { rows: [] };
       const reply: EgressPolicy = {
         ...(config.connection_limits && { connectionLimits: config.connection_limits }),

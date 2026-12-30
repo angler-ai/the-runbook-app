@@ -121,12 +121,16 @@ impl Fake {
     /// Org 1 with an owner who is admin of project 1, and that owner's
     /// personal token with every scope. Returns the token.
     pub async fn seed(&self) -> String {
+        self.seed_as(runbook_core::directory::OrgRole::Owner).await
+    }
+    /// As `seed`, with another organization role.
+    pub async fn seed_as(&self, role: runbook_core::directory::OrgRole) -> String {
         use runbook_core::credentials::{
             ActorKind, CredentialPrincipal, CredentialStore, Scope, TokenKind, encode_secret,
             secret_hash,
         };
         use runbook_core::directory::{
-            DirectoryCommit, DirectoryMutation, DirectoryStore, OrgRole, ProjectRecord, UserRecord,
+            DirectoryCommit, DirectoryMutation, DirectoryStore, ProjectRecord, UserRecord,
         };
         let id = |prefix: &str| format!("{prefix}_{:026}", 1);
         self.directory
@@ -141,7 +145,7 @@ impl Fake {
                         id: id("usr").parse().unwrap(),
                         name: "Owner".into(),
                         active: true,
-                        role: OrgRole::Owner,
+                        role,
                     }),
                     DirectoryMutation::CreateProject(ProjectRecord {
                         id: id("prj").parse().unwrap(),

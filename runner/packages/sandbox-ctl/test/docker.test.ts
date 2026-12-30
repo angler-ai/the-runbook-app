@@ -32,9 +32,9 @@ it.skipIf(!available)('uses the hardened template, denies direct egress and conf
     expect((await run('process.stdout.write(require("fs").readFileSync("/proc/net/route"))')).stdout)
       .not.toMatch(/^\S+\s+00000000\s/m);
     const tooling = await backend.exec(sandbox, { argv: ['/bin/bash', '-c',
-      'set -e; command -v git curl jq python3 rg unzip ps; python3 -m pip --version; python3 -m venv /workspace/venv; /workspace/venv/bin/python -m pip --version; touch /tmp/test; printf "#!/bin/sh\\necho script-ok\\n" > ./script; chmod +x ./script; ./script'],
+      'set -e; command -v git curl jq python3 rg unzip ps; python3 -m pip --version; python3 -m venv /workspace/venv; /workspace/venv/bin/python -m pip --version; aws --version; test -n "$AWS_CA_BUNDLE"; aws logs start-query help | grep -q -- --log-group-name; touch /tmp/test; printf "#!/bin/sh\\necho script-ok\\n" > ./script; chmod +x ./script; ./script'],
     cwd: '/workspace', timeout_s: 12 });
-    expect(tooling).toMatchObject({ exit_code: 0, stdout: expect.stringContaining('script-ok') });
+    expect(tooling, tooling.stderr).toMatchObject({ exit_code: 0, stdout: expect.stringContaining('script-ok') });
     await backend.write(sandbox, 'note', 'example');
     expect(await backend.read(sandbox, 'note')).toEqual({ content: 'example', redacted: false });
     await run('require("fs").symlinkSync("/etc/passwd", "/workspace/escape")');

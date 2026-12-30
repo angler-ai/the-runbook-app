@@ -626,6 +626,13 @@ pub const FUNCTION_ROUTES: &[PublicRoute] = &[
         status: 200,
     },
     PublicRoute {
+        method: "GET",
+        path: "/v1/runbooks/{rb}/test-runs",
+        request: None,
+        response: None,
+        status: 200,
+    },
+    PublicRoute {
         method: "POST",
         path: "/v1/runbooks/{rb}/test-runs",
         request: None,

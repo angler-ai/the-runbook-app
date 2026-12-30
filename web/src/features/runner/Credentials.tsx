@@ -35,12 +35,15 @@ import { Field, list, panel, Rows } from './presentation';
 import {
   FieldError,
   RunnerForm,
+  SaveWarnings,
   ShareFields,
   readShare,
   requiredText,
   selectClasses,
+  type SaveWarning,
 } from './runnerForms';
 import { formDestination, validateSecret } from './credentialForm';
+import { AWS_KEY_FIELDS, AwsServicesField, readAwsKeys } from './AwsFields';
 import { sharedWith, type Project, type Share } from './resources';
 import { readVaultTarget, VaultStorageSummary, VaultTargetFields } from './VaultTarget';
 import { StatusPill } from '../../ui/status/StatusPill';
@@ -170,6 +173,11 @@ export function Credentials({
   const [hostsOverride, setHostsOverride] = useState<string>();
   const [unrestrictedAck, setUnrestrictedAck] = useState(false);
   const credential = data.data?.items.find(({ id }) => id === selected);
+  const { data: detail } = useRunnerQuery<{ warnings?: SaveWarning[] }>(
+    status,
+    `/credentials/${selected}`,
+    credential?.delivery?.includes('proxy') ?? false,
+  );
   const chosenType = credential?.type ?? type;
   const manifest = Object.hasOwn(CREDENTIAL_TYPES, chosenType)
     ? CREDENTIAL_TYPES[chosenType as CredentialType]
@@ -254,6 +262,8 @@ export function Credentials({
       credential.config.token_endpoint_auth_method === 'none')
       ? []
       : (manifest?.secretFields ?? []);
+  // One sealed value, entered as two inputs.
+  const secretInputs = manifest?.type === 'aws-keys' ? AWS_KEY_FIELDS : secretFields;
   const credentialFields =
     manifest?.configFields.filter(
       (field) =>
@@ -310,12 +320,12 @@ export function Credentials({
             id: row.id,
             values: [row.name],
             cells: [
-              <div className="grid justify-items-start gap-1">
+              <div className="grid justify-items-start gap-1 md:min-w-36">
                 <Button
                   variant="link"
                   size="inline"
                   disabled={pending}
-                  className="max-w-48 truncate text-left"
+                  className="max-w-full text-left whitespace-normal wrap-anywhere"
                   title={row.name}
                   onClick={() => choose(row.id)}
                 >
@@ -326,7 +336,7 @@ export function Credentials({
               </div>,
               CREDENTIAL_TYPES[row.type as keyof typeof CREDENTIAL_TYPES]?.title ?? row.type,
               <span
-                className="block wrap-anywhere font-mono text-xs md:max-w-48 md:truncate xl:max-w-72"
+                className="block wrap-anywhere font-mono text-xs md:max-w-32 md:truncate xl:max-w-72"
                 title={destination(row)}
               >
                 {destination(row)}
@@ -486,6 +496,10 @@ export function Credentials({
                           credential?.status === 'needs_secret'
                           ? [[field.name, canonicalJson(reference)]]
                           : [];
+                      if (manifest.type === 'aws-keys') {
+                        const keys = readAwsKeys(fields, !credential);
+                        return keys ? [[field.name, keys]] : [];
+                      }
                       const value = String(fields.get(`secret:${field.name}`) ?? '');
                       if (value || !credential || sourceChanged)
                         validateSecret(
@@ -548,7 +562,7 @@ export function Credentials({
                   if (error instanceof FieldError) throw error;
                   setError(runnerError(error));
                 } finally {
-                  for (const { name } of manifest.secretFields) {
+                  for (const { name } of [...manifest.secretFields, ...AWS_KEY_FIELDS]) {
                     const input = form.elements.namedItem(`secret:${name}`);
                     if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement)
                       input.value = '';
@@ -699,6 +713,10 @@ export function Credentials({
                       </div>
                     );
                   }
+                  if (manifest.type === 'aws-keys' && field.name === 'services')
+                    return (
+                      <AwsServicesField key={field.name} initial={credential?.config.services} />
+                    );
                   if (field.name === 'registration_mode')
                     return (
                       <Field key={field.name} label={field.label}>
@@ -952,7 +970,7 @@ export function Credentials({
                 )}
                 {secretEntry &&
                   source !== 'gcp-secret-manager' &&
-                  secretFields.map((field) => (
+                  secretInputs.map((field) => (
                     <Field
                       key={field.name}
                       label={
@@ -1120,6 +1138,7 @@ export function Credentials({
           )}
         </section>
       )}
+      <SaveWarnings warnings={credential && detail?.warnings} />
       {message && <p role="status">{message}</p>}
       {error && (
         <p role="alert" className="text-danger">

@@ -92,7 +92,7 @@ You need an installation with the [runner enrolled](/runner/setup/), the organiz
      "auth": "stored",
      "credential_id": "CREDENTIAL_ID",
      "workspace_id": "wrkspc_...",
-     "models": [{"id": "claude-sonnet-5-5", "input_usd_per_million": 3, "output_usd_per_million": 15}],
+     "models": [{"id": "claude-sonnet-5-6", "input_usd_per_million": 2, "output_usd_per_million": 10}],
      "sharing": {"projects": ["PROJECT_ID"]}
    }
    ```
@@ -115,7 +115,7 @@ A **sandbox** is where the agent's built-in tools run: `bash`, `read`, `write`, 
 
 | | Anthropic cloud | Self-hosted |
 | --- | --- | --- |
-| Where tools run | In a sandbox Anthropic hosts | In a gVisor sandbox on your cluster, started by the sandbox controller |
+| Where tools run | In a sandbox Anthropic hosts | In a sandbox on your cluster, started by the sandbox controller. It uses gVisor [unless you turned gVisor off](/runner/kubernetes/#clusters-without-gvisor). |
 | Network | Limited to the hosts the agent is allowed to reach, narrowed by the step's network option, plus the hosts of the step's vault MCP servers. No package managers. | Your egress gateway and the agent's egress rules |
 | Stored secrets and API keys | Not available | Available, with placeholders as on the first runner |
 | Custom image and setup script | Not available | Available |
@@ -319,7 +319,7 @@ On Claude on Google Cloud, Managed Agents is billed through Google Cloud and the
      "project_id": "CLAUDE_PROJECT_ID",
      "workspace_id": "wrkspc_...",
      "region": "global",
-     "models": [{"id": "claude-sonnet-5-5", "input_usd_per_million": 3, "output_usd_per_million": 15}],
+     "models": [{"id": "claude-sonnet-5-6", "input_usd_per_million": 2, "output_usd_per_million": 10}],
      "sharing": {"projects": ["PROJECT_ID"]}
    }
    ```
@@ -341,6 +341,7 @@ With `runner_google_api_dns = "vpc"`, the module adds a record for `claude.googl
 | `catalog.invalid` when saving a provider | A model ID doesn't start with `claude-`, the API key credential isn't an active `api-key` or is an environment key, or an `anthropic-api` provider has Google fields. |
 | `provider.anthropic_default_workspace` when saving a provider | The Claude API provider has no workspace ID, or names the Default Workspace. Set `workspace_id` to a dedicated workspace's ID (`wrkspc_...`). |
 | `environment.invalid` naming `environment_key_credential_id` | The credential can't be an environment key: it is shared with a project, has model delivery, or a provider, agent or MCP server uses it. Paste a new key in the environment's panel. |
+| `anthropic.aws_keys_unsupported_cloud` | The agent has an `aws-keys` credential and uses the cloud sandbox, which doesn't pass through the gateway that signs AWS requests. Switch to a self-hosted environment or remove the credential. |
 | `anthropic.environment_unsupported` | The environment has a custom image or setup script and uses the cloud sandbox. Switch it to self-hosted. |
 | `anthropic.environment_unavailable` | The agent has no environment. Choose one in the agent's configuration. |
 | Step fails with `agent.model_not_allowed` | The model expression returned a profile outside the allowed list. See [model selection failures](/runner/agents/#model-selection-failures). |

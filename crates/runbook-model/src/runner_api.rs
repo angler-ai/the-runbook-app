@@ -172,6 +172,26 @@ pub enum FunctionProbeError {
     CapabilitySize,
 }
 
+/// How a Kubernetes runner separates sandboxes from their node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxIsolation {
+    /// Each sandbox has its own gVisor kernel.
+    Gvisor,
+    /// Sandboxes are ordinary containers that share the node's kernel.
+    Standard,
+}
+impl SandboxIsolation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Gvisor => "gvisor",
+            Self::Standard => "standard",
+        }
+    }
+}
+/// Shown with the runner status while any runner uses `standard` isolation.
+pub const STANDARD_ISOLATION_WARNING: &str = "Sandboxes run without gVisor and share the node's kernel. Code that escapes a sandbox can take over its node. Run sandboxes on separate nodes.";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RunnerHeartbeatEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -191,6 +211,9 @@ pub struct RunnerHeartbeatEntry {
     /// upgraded runner reports its new version; older runners omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// Kubernetes only. Docker runners and older runners omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_isolation: Option<SandboxIsolation>,
 }
 /// `POST /v1/runner-installs/{ri}/heartbeat` with the directory token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -253,6 +276,11 @@ pub struct RunnerView {
     /// The supported decision contract advertised in the last heartbeat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_contract: Option<u32>,
+    /// How this runner's sandboxes are isolated, as last reported. Absent for
+    /// Docker runners, Anthropic runners and older releases. Self-hosted
+    /// Anthropic sandboxes use the native runner's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_isolation: Option<SandboxIsolation>,
     /// Epoch milliseconds.
     pub last_heartbeat_at: Option<i64>,
 }
@@ -277,6 +305,9 @@ pub struct RunnerStatusView {
     /// Ready runner steps awaiting a claim across the installation's groups.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued_steps: Option<u64>,
+    /// Plain warnings about how the installation is set up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// Epoch milliseconds.
     pub last_heartbeat_at: Option<i64>,
 }

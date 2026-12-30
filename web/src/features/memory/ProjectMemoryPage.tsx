@@ -259,7 +259,7 @@ export function ProjectMemoryPage({ project: propProject }: { project?: string }
               </Button>
             ) : canMutate ? (
               <Button onClick={() => setCreateOpen(true)}>
-                <Plus className="mr-1.5 size-4" aria-hidden="true" />
+                <Plus className="size-4" aria-hidden="true" />
                 New memory
               </Button>
             ) : undefined

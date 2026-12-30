@@ -10,6 +10,7 @@ import { strandedSandboxes } from './reconcile.ts';
 import { DockerSandboxBackend } from './docker.ts';
 import { KubernetesApi } from './kubernetes-api.ts';
 import { KubernetesSandboxBackend } from './kubernetes.ts';
+import { sandboxIsolation, SandboxSetupError } from './kubernetes-template.ts';
 import { computeClient } from './meter.ts';
 import { functionEnvironmentLive, gatewayListenerAlive, liveGrant, startReaper } from './reaper.ts';
 import { sandboxService } from './server.ts';
@@ -32,26 +33,34 @@ export async function main(): Promise<void> {
   const image = required(process.env.RUNNER_SANDBOX_IMAGE, 'RUNNER_SANDBOX_IMAGE');
   const mode = process.env.RUNNER_SANDBOX_BACKEND ?? 'docker';
   if (mode !== 'docker' && mode !== 'kubernetes') throw new Error('invalid RUNNER_SANDBOX_BACKEND');
+  const log = createLogger('sandbox-ctl');
   const { backend, localDigest } = mode === 'kubernetes'
-    ? { localDigest: undefined, backend: new KubernetesSandboxBackend(KubernetesApi.inCluster(process.env.RUNNER_SANDBOX_NAMESPACE ?? 'runbook-sandboxes'),
+    ? { localDigest: undefined, backend: await explained(log, () => new KubernetesSandboxBackend(KubernetesApi.inCluster(process.env.RUNNER_SANDBOX_NAMESPACE ?? 'runbook-sandboxes'),
       image, undefined, {
         priorityClassName: process.env.RUNNER_SANDBOX_PRIORITY_CLASS,
+        isolation: sandboxIsolation(process.env.RUNNER_SANDBOX_ISOLATION),
         runtimeClassName: process.env.RUNNER_SANDBOX_RUNTIME_CLASS,
+        ...sandboxScheduling(process.env.RUNNER_SANDBOX_NODE_SELECTOR, process.env.RUNNER_SANDBOX_TOLERATIONS),
         namePrefix: process.env.RUNNER_SANDBOX_NAME_PREFIX,
         serviceAccountName: process.env.RUNNER_SANDBOX_SERVICE_ACCOUNT,
         labels: sandboxLabels(process.env.RUNNER_SANDBOX_LABELS),
-      }) }
+      })) }
     : await dockerBackend(image, config.dockerSocket!);
   const admissionPolicy = process.env.RUNNER_SANDBOX_ADMISSION_POLICY;
+  if (backend instanceof KubernetesSandboxBackend) {
+    if (backend.isolation === 'standard') {
+      required(admissionPolicy, 'RUNNER_SANDBOX_ADMISSION_POLICY');
+      log.warn('sandbox isolation is standard: sandboxes share the node kernel, use separate nodes for them', { isolation: backend.isolation });
+    } else log.info('sandbox isolation is gvisor', { isolation: backend.isolation });
+  }
   if (backend instanceof KubernetesSandboxBackend && admissionPolicy !== undefined) {
-    await backend.requireAdmission(required(admissionPolicy, 'RUNNER_SANDBOX_ADMISSION_POLICY'));
+    await explained(log, () => backend.requireAdmission(required(admissionPolicy, 'RUNNER_SANDBOX_ADMISSION_POLICY')));
   }
   if (backend instanceof DockerSandboxBackend && process.env.RUNNER_DOCKER_STARTUP_PROBE === 'true') {
     // No API or health listener exists until both trusted launches pass.
     await startupProbe(backend, config);
   }
   const verifier = new CapabilityVerifier({ coreUrl: config.coreUrl!, ...(config.corePublicUrl && { issuer: config.corePublicUrl }), runnerIds: (config.runners ?? []).map(({ id }) => id) });
-  const log = createLogger('sandbox-ctl');
   const compute = computeClient(config);
   const seed = () => localDigest ? compute.seedEnvironment(localDigest) : Promise.resolve();
   await seed().catch(() => log.warn('default environment registration will retry'));
@@ -69,7 +78,7 @@ export async function main(): Promise<void> {
     if (finished.some(({ status }) => status === 'rejected')) log.warn('sandbox slot release incomplete');
   }
   const service = sandboxService(backend, config, verifier, (id) => { cleaned.add(id); },
-    { kubernetes: mode === 'kubernetes', environments: true });
+    { kubernetes: mode === 'kubernetes', environments: true, log });
   let reconciling: Promise<void> | undefined;
   function reconcileSlots(): Promise<void> {
     reconciling ??= strandedSandboxes(() => compute.unstoppedSandboxes(), () => backend.inventory(), (id) => service.owns(id))
@@ -128,13 +137,35 @@ export async function main(): Promise<void> {
   process.once('SIGTERM', stop);
 }
 
-function sandboxLabels(raw = '{}'): Record<string, string> {
-  const labels: unknown = JSON.parse(raw);
-  if (labels === null || typeof labels !== 'object' || Array.isArray(labels) ||
-      Object.values(labels).some((value) => typeof value !== 'string')) {
-    throw new Error('RUNNER_SANDBOX_LABELS must be a JSON object with string values');
+/** Logs a setup problem's own words. The entrypoint logs only an error's class. */
+export async function explained<T>(log: Pick<ReturnType<typeof createLogger>, 'error'>, work: () => T | Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof SandboxSetupError) log.error(error.message);
+    throw error;
   }
-  return labels as Record<string, string>;
+}
+
+function stringMap(raw: string, name: string): Record<string, string> {
+  const value: unknown = JSON.parse(raw);
+  if (value === null || typeof value !== 'object' || Array.isArray(value) ||
+      Object.values(value).some((entry) => typeof entry !== 'string')) {
+    throw new Error(`${name} must be a JSON object with string values`);
+  }
+  return value as Record<string, string>;
+}
+
+const sandboxLabels = (raw = '{}') => stringMap(raw, 'RUNNER_SANDBOX_LABELS');
+
+export function sandboxScheduling(nodeSelector?: string, tolerations?: string) {
+  const list: unknown = tolerations === undefined ? undefined : JSON.parse(tolerations);
+  if (list !== undefined && (!Array.isArray(list) || list.some((entry: { key?: unknown; value?: unknown } | null) =>
+    typeof entry?.key !== 'string' || !entry.key || typeof entry.value !== 'string'))) {
+    throw new Error('RUNNER_SANDBOX_TOLERATIONS must be a JSON array of keys and values');
+  }
+  return { ...(nodeSelector !== undefined && { nodeSelector: stringMap(nodeSelector, 'RUNNER_SANDBOX_NODE_SELECTOR') }),
+    ...(list !== undefined && { tolerations: list as { key: string; value: string }[] }) };
 }
 
 async function dockerBackend(image: string, socketPath: string) {

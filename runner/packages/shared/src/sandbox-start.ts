@@ -7,4 +7,7 @@ export const sandboxStart = {
   timeout: 'Timed out waiting for the sandbox to start.',
   refused: 'The cluster refused the sandbox request.',
   unavailable: 'The sandbox could not start.',
+  gvisor: 'The sandbox could not run under gVisor. Check gVisor on the sandbox nodes or review runner.sandbox.isolation.',
+  network: 'The cluster does not block sandbox network access. Its network plugin (CNI) must enforce NetworkPolicy.',
+  hardening: 'The sandbox started without its required security settings.',
 } as const;

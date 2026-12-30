@@ -44,7 +44,11 @@ pub fn access(name: &str) -> Option<Access> {
         | "test_slack_app" => Organization,
         "list_tokens" | "revoke_token" => Account,
         "get_org_security" => Owner,
-        "change_run_comment" | "reassign_step" | "test_runbook_draft" | "create_project"
+        "change_run_comment"
+        | "reassign_step"
+        | "test_runbook_draft"
+        | "check_runbook_draft_test"
+        | "create_project"
         | "create_team" => Everyday,
         "get_assistant_settings"
         | "update_assistant_settings"

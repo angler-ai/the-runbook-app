@@ -390,7 +390,9 @@ select:not([multiple]):not([size]) {
     display: block;
   }
   & > tbody > tr {
-    @apply grid grid-flow-row-dense grid-cols-2 gap-3 px-4 py-3;
+    @apply grid grid-flow-row-dense gap-3 px-4 py-3;
+    /* Two fields a row on phones, four where a tablet has room. */
+    grid-template-columns: repeat(auto-fill, minmax(max(8rem, 22%), 1fr));
   }
   & > tbody > tr > td {
     @apply min-w-0 p-0 text-left wrap-anywhere;
@@ -399,6 +401,10 @@ select:not([multiple]):not([size]) {
     &[colspan],
     &[data-label='Actions'] {
       grid-column: 1 / -1;
+    }
+    &:first-child,
+    &:last-child {
+      @apply px-0;
     }
     &[data-label]:not(:first-child, [data-label='Actions'], [data-label='Add member'])::before {
       @apply mb-1 block text-xs font-medium text-fg-muted;

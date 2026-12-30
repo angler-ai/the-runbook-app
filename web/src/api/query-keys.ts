@@ -11,6 +11,8 @@ export const queryKeys = {
   runbooks: (projectId: string) => ['projects', projectId, 'runbooks'] as const,
   runbook: (runbookId: string) => ['runbooks', runbookId] as const,
   runbookDraft: (runbookId: string) => ['runbooks', runbookId, 'draft'] as const,
+  draftTestCheck: (runbookId: string, revision: number) =>
+    ['runbooks', runbookId, 'draft', 'test-check', revision] as const,
   runbookVersions: (runbookId: string) => ['runbooks', runbookId, 'versions'] as const,
   versionForm: (runbookId: string, version: string) =>
     ['runbooks', runbookId, 'versions', version, 'form'] as const,

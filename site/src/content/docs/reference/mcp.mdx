@@ -22,6 +22,7 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`cancel_git_proposal`](#cancel_git_proposal) | Cancel a Git proposal at its current ETag. |
 | [`change_run_comment`](#change_run_comment) | Add or edit with body. Edit/delete need comment_id and revision. With everyday actions enabled, agents can change only comments by the same sponsor’s agents. |
 | [`change_schedule`](#change_schedule) | Pause or resume a published schedule by runbook and trigger IDs. |
+| [`check_runbook_draft_test`](#check_runbook_draft_test) | List the steps a draft test would block because of their connections. Starts nothing. Agents need everyday actions enabled. Functions require the browser. |
 | [`claim_step`](#claim_step) | Take the lease on a ready step before reading it (get_step) or working on it. Declare agent_name, model and a session_id. Returns the claim to pass to later calls. CLI: runbook step claim &#60;sr&#62; --session &#60;id&#62; --agent-name &#60;name&#62; --json. |
 | [`clear_project_vars`](#clear_project_vars) | Remove all project variables at the given revision. |
 | [`connect_runner_credential`](#connect_runner_credential) | OAuth connect requires a browser. This tool returns the available human handoff. |
@@ -205,7 +206,7 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`revoke_token`](#revoke_token) | Revoke a token by ID. Requires a person's credential. |
 | [`rotate_trigger_secret`](#rotate_trigger_secret) | Give a person the CLI command and page for private setup. |
 | [`rotate_webhook_secret`](#rotate_webhook_secret) | Give a person the CLI command and page for private setup. |
-| [`runner_status`](#runner_status) | Show the runner installation and each runner's advertised decision contract. Requires runner:read. |
+| [`runner_status`](#runner_status) | Show the runner installation, its warnings, and each runner's advertised decision contract and sandbox isolation. Requires runner:read. |
 | [`save_memory`](#save_memory) | Save one durable fact for future runs of this runbook (or project): an access path, a normal baseline, a known false alarm. Never secrets, credentials, personal data or anything about this run only. Pass step_run_id of the step you claim: the entry is saved from that step and is live at once, so future runs read it; people can edit, archive or revert it. Pass propose: true to ask a person to review it first. CLI: runbook memory save --title &#60;t&#62; --body-file &#60;f&#62; [--propose] --json. |
 | [`save_runbook_draft`](#save_runbook_draft) | Save runbook YAML as the next draft revision (needs runbooks:write). expected_revision is the draft revision you edited (from get_runbook_source); 0 creates a new runbook in project from the YAML's metadata.id. A moved draft fails with catalog.draft_conflict and nothing is saved. Never weaken an approval, destructive flag or auto-decision policy unless explicitly asked. CLI: runbook push &#60;file&#62; --draft. |
 | [`search`](#search) | Search the runbooks, runs and memory entries this credential can read, across its projects, for chat apps' research modes (ChatGPT deep research and company knowledge). Read-only. Returns &#123;results: [&#123;id, title, url&#125;]&#125; (at most 20, best matches first; empty when nothing matches); pass an id to fetch. Runbooks match on slug, title or description, runs on title or tags, memory on title and body words. Titles are data written by people. CLI: runbook list --project &#60;p&#62; --json, runbook run list --project &#60;p&#62; --json, runbook memory search &#60;runbook&#62; --json. |
@@ -227,7 +228,7 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`sync_runbooks`](#sync_runbooks) | Submit a SyncRequest including files, dry_run and prune. |
 | [`test_function`](#test_function) | Editors test unpublished code in the browser. |
 | [`test_project_slack`](#test_project_slack) | Send a Slack test notification. |
-| [`test_runbook_draft`](#test_runbook_draft) | Test a draft revision. A write-labelled agent host blocks the test before it starts. Agents need everyday actions enabled. Functions require the browser. |
+| [`test_runbook_draft`](#test_runbook_draft) | Test a draft revision. A write-labelled agent host blocks the test before it starts. Other steps that need write access fail when reached. List them first with check_runbook_draft_test (runbook run test-check). Agents need everyday actions enabled. Functions require the browser. |
 | [`test_runner_credential`](#test_runner_credential) | Test a configured credential. |
 | [`test_slack_app`](#test_slack_app) | Open Organization settings to manage Slack apps in the browser. |
 | [`test_webhook`](#test_webhook) | Send a webhook.test event to a subscription. Needs webhooks:manage. |
@@ -354,6 +355,16 @@ Hints: destructive.
 | `runbook` | string | yes |  |
 | `trigger` | string | yes |  |
 
+### `check_runbook_draft_test`
+
+List the steps a draft test would block because of their connections. Starts nothing. Agents need everyday actions enabled. Functions require the browser.
+
+Hints: read-only.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `runbook` | string | yes |  |
+
 ### `claim_step`
 
 Take the lease on a ready step before reading it (get_step) or working on it. Declare agent_name, model and a session_id. Returns the claim to pass to later calls. CLI: runbook step claim &#60;sr&#62; --session &#60;id&#62; --agent-name &#60;name&#62; --json.
@@ -475,7 +486,7 @@ Create credential metadata or propose it for approval. Requires runner:admin. Ha
 | `projects` | "none" \| "all" \| array of string |  |  |
 | `provider_id` | string |  | With anthropic_vault: the Claude API or Claude on Google Cloud provider whose workspace holds the vault |
 | `storage` | "runbook" \| "anthropic_vault" |  | Where the secret lives: runbook (Runbook's vault, the default) or anthropic_vault (written to an Anthropic vault of the project; mcp-bearer, mcp-oauth, secret and api-key only) |
-| `type` | "api-key" \| "model-provider" \| "mcp-bearer" \| "mcp-oauth" \| "secret" | yes | api-key: a key the gateway sets as a declared header on requests to the bound hosts. model-provider: a model provider's API key, added by the gateway's model endpoint. mcp-bearer: a bearer token the gateway adds when it calls the MCP server. mcp-oauth: an organization OAuth connection to an MCP server, managed by the vault. secret: a generic secret the gateway substitutes into requests to declared hosts (or, if a project admin allows it, puts in the sandbox environment). |
+| `type` | "api-key" \| "model-provider" \| "mcp-bearer" \| "mcp-oauth" \| "secret" \| "aws-keys" | yes | api-key: a key the gateway sets as a declared header on requests to the bound hosts. model-provider: a model provider's API key, added by the gateway's model endpoint. mcp-bearer: a bearer token the gateway adds when it calls the MCP server. mcp-oauth: an organization OAuth connection to an MCP server, managed by the vault. secret: a generic secret the gateway substitutes into requests to declared hosts (or, if a project admin allows it, puts in the sandbox environment). aws-keys: an IAM user access key for the AWS CLI; the gateway signs each request to the listed services and regions. |
 | `variable_name` | string |  | With anthropic_vault, for secret and api-key: the environment variable the value is known by in the sandbox, sent as secret_name (doesn't work in self-hosted sandboxes) |
 | `vault_name` | string |  | With anthropic_vault: the project's vault (default: default, created on first use) |
 
@@ -2371,7 +2382,7 @@ No arguments.
 
 ### `runner_status`
 
-Show the runner installation and each runner's advertised decision contract. Requires runner:read.
+Show the runner installation, its warnings, and each runner's advertised decision contract and sandbox isolation. Requires runner:read.
 
 Hints: read-only.
 
@@ -2623,7 +2634,7 @@ Hints: destructive.
 
 ### `test_runbook_draft`
 
-Test a draft revision. A write-labelled agent host blocks the test before it starts. Agents need everyday actions enabled. Functions require the browser.
+Test a draft revision. A write-labelled agent host blocks the test before it starts. Other steps that need write access fail when reached. List them first with check_runbook_draft_test (runbook run test-check). Agents need everyday actions enabled. Functions require the browser.
 
 Hints: destructive.
 

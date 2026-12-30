@@ -15,6 +15,7 @@ fn classified(name: &str) -> Option<Mode> {
         | "fetch"
         | "get_agent_actions"
         | "get_archived_run"
+        | "check_runbook_draft_test"
         | "get_execution"
         | "get_execution_report"
         | "get_function"

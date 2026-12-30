@@ -3,6 +3,7 @@
 {{- $name := include "runbook.fullname" . }}
 {{- $account := printf "%s-sandbox" $name }}
 {{- $policy := include "runbook.policyName" . }}
+{{- $standard := eq (include "runbook.sandboxIsolation" .) "standard" }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -115,7 +116,7 @@ spec:
         (request.operation == 'CREATE' || variables.annotationKeys.all(k, object.metadata.annotations[k] == oldObject.metadata.annotations[k]))
       message: Pod has invalid Runbook ownership annotations.
     - expression: >-
-        has(object.spec.runtimeClassName) && object.spec.runtimeClassName == '{{ $sandbox.runtimeClass }}' &&
+        {{ if $standard }}!has(object.spec.runtimeClassName){{ else }}has(object.spec.runtimeClassName) && object.spec.runtimeClassName == '{{ $sandbox.runtimeClass }}'{{ end }} &&
         object.spec.serviceAccountName == '{{ $account }}' && has(object.spec.automountServiceAccountToken) &&
         !object.spec.automountServiceAccountToken && object.spec.restartPolicy == 'Never' &&
         has(object.spec.enableServiceLinks) && !object.spec.enableServiceLinks &&
@@ -142,6 +143,11 @@ spec:
           k in {{ toJson (default (dict) $sandbox.nodeSelector) }} &&
           object.spec.nodeSelector[k] == {{ toJson (default (dict) $sandbox.nodeSelector) }}[k])
       message: Pod node selectors must match the configured RuntimeClass scheduling.
+    {{- if and $standard $sandbox.nodeSelector }}
+    - expression: >-
+        has(object.spec.nodeSelector) && {{ toJson $sandbox.nodeSelector }}.all(k, k in object.spec.nodeSelector)
+      message: Pod must select the configured sandbox nodes.
+    {{- end }}
     - expression: >-
         !has(object.spec.tolerations) || object.spec.tolerations.all(t, has(t.key) &&
           ((t.key in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable'] &&

@@ -329,6 +329,7 @@
           "type": "object",
           "properties": {
             "namespace": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+            "isolation": {"enum": ["gvisor", "standard"]},
             "runtimeClass": {"$ref": "#/definitions/runtimeClass"},
             "approvedImages": {"type": "array", "items": {"$ref": "#/definitions/image"}},
             "spareSlots": {"type": "integer", "minimum": 0, "maximum": 1000},

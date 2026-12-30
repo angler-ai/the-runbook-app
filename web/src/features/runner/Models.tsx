@@ -253,6 +253,7 @@ export function Models({
                   editable && (
                     <Button
                       variant="secondary"
+                      size="sm"
                       onClick={() => setEditor({ kind: 'provider', item: provider })}
                     >
                       Edit<span className="sr-only"> {provider.name}</span>

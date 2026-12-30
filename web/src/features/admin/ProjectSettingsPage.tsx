@@ -228,7 +228,7 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
                   disabled={!selectedUser || grantMutation.isPending}
                   aria-label="Add project member"
                 >
-                  <UserPlus className="size-3.5 mr-1" />
+                  <UserPlus className="size-3.5" />
                   <span>Add</span>
                 </Button>
               </div>
@@ -321,7 +321,7 @@ export function ProjectSettingsPage({ project: propProject }: ProjectSettingsPag
                           }}
                           aria-label={`Remove ${nameOf(member.user_id)} from project`}
                         >
-                          <X className="size-3.5 mr-1" />
+                          <X className="size-3.5" />
                           <span>Remove</span>
                         </Button>
                       </td>

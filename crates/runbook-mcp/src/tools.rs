@@ -25,7 +25,8 @@ const CREDENTIAL_TYPES: &str = "api-key: a key the gateway sets as a declared he
 model-provider: a model provider's API key, added by the gateway's model endpoint. \
 mcp-bearer: a bearer token the gateway adds when it calls the MCP server. \
 mcp-oauth: an organization OAuth connection to an MCP server, managed by the vault. \
-secret: a generic secret the gateway substitutes into requests to declared hosts (or, if a project admin allows it, puts in the sandbox environment).";
+secret: a generic secret the gateway substitutes into requests to declared hosts (or, if a project admin allows it, puts in the sandbox environment). \
+aws-keys: an IAM user access key for the AWS CLI; the gateway signs each request to the listed services and regions.";
 
 fn s(description: &str) -> Value {
     json!({"type": "string", "description": description})
@@ -444,7 +445,7 @@ fn runner_definitions() -> Vec<Value> {
     vec![
         tool(
             "runner_status",
-            "Show the runner installation and each runner's advertised decision contract. Requires runner:read.",
+            "Show the runner installation, its warnings, and each runner's advertised decision contract and sandbox isolation. Requires runner:read.",
             true,
             json!({"org_id": s("Organization ID, defaults to the only visible organization")}),
             &[],
@@ -489,7 +490,7 @@ fn runner_definitions() -> Vec<Value> {
             "Create credential metadata or propose it for approval. Requires runner:admin. Hand the returned URL and CLI command to a person for secret entry.",
             false,
             json!({"install_id": install(), "name": s("Credential name"),
-                "type": {"enum":["api-key","model-provider","mcp-bearer","mcp-oauth","secret"],
+                "type": {"enum":["api-key","model-provider","mcp-bearer","mcp-oauth","secret","aws-keys"],
                     "description": CREDENTIAL_TYPES},
 
                 "config": {
@@ -504,6 +505,8 @@ fn runner_definitions() -> Vec<Value> {
                         }},
                         "provider": s("Model provider name"), "endpoint": s("Model endpoint"),
                         "models": string_list("Supported model names"), "url": s("MCP server URL"),
+                        "regions": string_list("aws-keys: AWS regions, such as us-east-1"),
+                        "services": string_list("aws-keys: AWS services, such as logs, cloudwatch, ecs, ec2, rds or lambda (list_runner_credential_types returns every name)"),
                         "registration_mode": {"enum":["dynamic","pre-registered"]}, "client_id": s("OAuth client ID"),
                         "token_endpoint_auth_method": {"enum":["none","client_secret_basic","client_secret_post"]},
                         "scopes": string_list("OAuth scopes"),
@@ -2022,6 +2025,7 @@ fn credential_handoff<B: AsyncBackend + ?Sized>(
         "model-provider" => "api_key",
         "mcp-bearer" => "token",
         "secret" => "value",
+        "aws-keys" => "keys",
         "mcp-oauth" if proposal => return Ok(proposal_outcome(reply)),
         "mcp-oauth" => return Ok(Outcome::new(json!({"credential_id": id}))
             .data(reply).next(json!("connect_oauth_in_browser"), "Discover and confirm the OAuth endpoints in Runner settings, then connect in a browser.")),

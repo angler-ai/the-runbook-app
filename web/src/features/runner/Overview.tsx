@@ -344,6 +344,9 @@ export function Overview({
     root?.kind === 'anthropic'
       ? [...new Set(providerTypes?.map(providerKindLabel))]
       : [installType === 'gke' ? 'GKE' : installType && sentenceCase(installType)];
+  const isolation = runners.some((runner) => runner.sandbox_isolation === 'standard')
+    ? 'No gVisor'
+    : runners.some((runner) => runner.sandbox_isolation === 'gvisor') && 'gVisor';
   const totals = groups.data?.items;
   const sum = (key: 'busy_ms' | 'idle_ms' | 'idle_stops') =>
     totals?.some((group) => group[key] != null)
@@ -384,6 +387,7 @@ export function Overview({
         </span>
       )),
     ...(!runners.length ? ['Join a runner and start its processes.'] : []),
+    ...(status.warnings ?? []),
     ...runners.flatMap((runner) => [
       ...(!['ready', 'online', 'busy'].includes(runner.status) || !runner.last_heartbeat_at
         ? [`${runner.name || 'A runner'} has no healthy heartbeat. Check the runner process.`]
@@ -428,8 +432,9 @@ export function Overview({
             />
           </div>
           <p className="text-xs text-fg-muted">
-            {[status.version && `v${status.version}`, ...platforms].filter(Boolean).join(' · ') ||
-              'Version unavailable'}
+            {[status.version && `v${status.version}`, ...platforms, isolation]
+              .filter(Boolean)
+              .join(' · ') || 'Version unavailable'}
           </p>
         </section>
         <section className={stats}>
@@ -472,12 +477,15 @@ export function Overview({
           Review {pending} pending {pending === 1 ? 'proposal' : 'proposals'}
         </a>
       )}
-      {warnings.length > 0 && (
+      {(warnings.length > 0 || Boolean(status.warnings?.length)) && (
         <section className={panel}>
           <h2 className="flex items-center gap-2 font-semibold">
             <TriangleAlert className="size-4 text-warn" aria-hidden /> Needs attention
           </h2>
           <ul className="mt-3 grid gap-2 text-sm">
+            {status.warnings?.map((warning) => (
+              <li key={warning}>{warning}</li>
+            ))}
             {warnings.map((item) => (
               <li key={item.href + item.name} className="flex flex-wrap gap-x-3">
                 <a className={textLink} href={item.href}>

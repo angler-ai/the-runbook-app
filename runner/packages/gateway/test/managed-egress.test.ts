@@ -36,7 +36,7 @@ function upstream(body: string, headers: Record<string, string> = {}) {
 
 async function fixture(options: { connectionLimits?: { requests: number; response_bytes: number }; maxRequests?: number;
   charge?: (cost: object) => Promise<void>; function?: 'published' | 'draft_test' | 'invocation'; effect?: Label; label?: Label;
-  provider?: 'pagerduty' | 'slack'; providerBinding?: Record<string, unknown>; controlPlaneHosts?: ReadonlySet<string>; fence?: ReceiptFence; send?: Parameters<typeof sandboxListener>[0]['send']; generation?: number; google?: boolean; groupMaxLength?: number; bodyAuth?: boolean; bodyKey?: string; sourceRead?: Parameters<typeof sandboxListener>[0]['sourceRead']; connectionName?: string; resolve?: Parameters<typeof sandboxListener>[0]['resolve']; functionLimits?: Partial<FunctionLimits> } = {}) {
+  provider?: 'pagerduty' | 'slack'; providerBinding?: Record<string, unknown>; controlPlaneHosts?: ReadonlySet<string>; fence?: ReceiptFence; send?: Parameters<typeof sandboxListener>[0]['send']; generation?: number; google?: boolean; groupMaxLength?: number; bodyAuth?: boolean; bodyKey?: string; sourceRead?: Parameters<typeof sandboxListener>[0]['sourceRead']; connectionName?: string; resolve?: Parameters<typeof sandboxListener>[0]['resolve']; functionLimits?: Partial<FunctionLimits>; layers?: ('read' | 'write' | undefined)[] } = {}) {
   const { effect = 'read', label = effect, function: purpose, google = false, generation = 1 } = options;
   const headerBinding = {
     hosts: [host], header_name: 'authorization', header_format: 'Bearer {}', ...(google && { type: 'google-identity' }),
@@ -84,7 +84,7 @@ async function fixture(options: { connectionLimits?: { requests: number; respons
   const send = vi.fn(options.send ?? (async () => upstream('{"jobReference":{"jobId":"job_a"}}')));
   const mint = vi.fn(async () => ({ token: auth, expiresAt: expires }));
   const rules = { [destination]: effect === 'read' ? 'read' : 'write' } as const;
-  const layers = [rules, rules, rules];
+  const layers = options.layers?.map((access): Record<string, 'read' | 'write'> => access ? { [destination]: access } : {}) ?? [rules, rules, rules];
   const listener = await sandboxListener({
     claims, store, layers, charge: options.charge, policy: async () => ({
       connectionLimits: options.connectionLimits,
@@ -753,6 +753,52 @@ test('egress failures tell a policy denial, DNS failure, unreachable upstream an
     expect(result.status).toBe(403);
     expect(await result.json()).toMatchObject({ code: 'policy_denied', reason: 'policy_denied' });
   } finally { policy.close(); }
+});
+
+test('a blocked host names the layer that blocked it and the setting to change', async () => {
+  const status = (answer: string) => answer.split('\r\n')[0];
+  for (const [layers, by, setting] of [
+    [[undefined, 'write', 'write'], 'organization', "the runner policy's Default egress. An organization admin can change it on the runner Policy page"],
+    [['write', undefined, undefined], 'agent', "the agent's egress allow-list. A project admin can change it in the agent's configuration"],
+    [['write', 'write', undefined], 'step', "the step's agent.network. Change it in the runbook and publish again"],
+  ] as const) {
+    const attempt = await fixture({ google: true, layers: [...layers] });
+    try {
+      const answer = await attempt.proxy('/projects/billing/queries/job_a');
+      expect(status(answer)).toBe(`HTTP/1.1 403 Blocked by the ${by}`);
+      expect(answer).toContain('runbook-egress-error: policy_denied');
+      expect(answer).toContain(`Runbook egress denied by the ${by}: this host isn't in ${setting} (policy_denied)`);
+      // Fixed text: the host is the request's own, and other settings are nobody's business here.
+      expect(answer).not.toContain(host);
+      expect(attempt.send).not.toHaveBeenCalled();
+    } finally { attempt.close(); }
+  }
+  // A function's second layer is its runner group, and its third the connections it declares.
+  for (const [layers, message] of [
+    [[undefined, undefined, 'read'], "denied by the organization: this host isn't in the runner policy's Default egress"],
+    [['read', undefined, 'read'], "denied by the runner group: this host isn't in the runner group's sandbox egress"],
+    [['read', 'read', undefined], "denied by the connection: the step's connection doesn't allow this"],
+  ] as const) {
+    const attempt = await fixture({ function: 'published', layers: [...layers] });
+    try {
+      const result = await attempt.query();
+      expect(result.status).toBe(403);
+      expect(await result.json()).toEqual({ code: 'policy_denied', reason: 'policy_denied', message: expect.stringContaining(message) });
+    } finally { attempt.close(); }
+  }
+});
+
+test('a write to a host allowed only for reads names the layer that says so', async () => {
+  for (const [layers, by] of [[['read', 'write', 'write'], 'organization'], [['write', 'read', 'read'], 'agent']] as const) {
+    const attempt = await fixture({ google: true, effect: 'write', layers: [...layers] });
+    try {
+      const answer = await attempt.proxy('/projects/billing/queries', '{"group":"sales"}');
+      expect(answer).toMatch(/^HTTP\/1.1 403 Forbidden\r\n/);
+      expect(answer).toContain(`Runbook egress denied by the ${by}: `);
+      expect(answer).toContain('allows only reads from this host');
+      expect(attempt.send).not.toHaveBeenCalled();
+    } finally { attempt.close(); }
+  }
 });
 
 test('an upstream failure is a timeout only when the request deadline fired', async () => {

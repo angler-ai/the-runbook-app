@@ -1,10 +1,25 @@
+import { AWS_IDENTITY_BODY, AWS_KEYS, awsTestDestination } from '@runbook/runner-shared/aws-services';
 import type { GatewayTestRequest, GatewayTestResponse, MaterialPush } from '@runbook/runner-shared/contracts/internal';
 import { allowsManagedTest } from '@runbook/runner-shared/request-policy';
 import { HttpError, type Route } from '@runbook/runner-shared/http';
 import { materialValues, type MaterialStore } from '../material.ts';
+import { awsKeys } from './aws.ts';
 import { pinnedFetch } from './fetch.ts';
 import { connectUpstream, UpstreamAccessBlocked } from '../mcp/upstream.ts';
 import { injectHeader } from './inject.ts';
+import { signSigV4 } from './sigv4.ts';
+
+/** STS GetCallerIdentity, the one AWS call every key may make. Fixed here, whatever the vault asked for. */
+function awsIdentityRequest(release: MaterialPush, request: GatewayTestRequest['request']) {
+  const destination = awsTestDestination(release.binding);
+  if (release.delivery !== 'proxy' || !destination || request.method !== 'POST' || request.body !== AWS_IDENTITY_BODY ||
+      request.headers !== undefined || request.url !== `https://${destination.host}/`) throw new Error('invalid destination');
+  const headers = new Headers({ host: destination.host, 'content-type': 'application/x-www-form-urlencoded; charset=utf-8' });
+  signSigV4({ method: 'POST', path: '/', query: [], headers, body: Buffer.from(AWS_IDENTITY_BODY) }, awsKeys(release), 'sts', destination.region);
+  // The client sets the same Host from the URL.
+  headers.delete('host');
+  return { url: new URL(request.url), headers };
+}
 
 function requestFor(release: MaterialPush, request: GatewayTestRequest['request']) {
   const url = new URL(request.url);
@@ -56,6 +71,13 @@ export function testConnectionRoute(store: MaterialStore, send = pinnedFetch): R
       let result: GatewayTestResponse;
       try {
         const request = input.request;
+        if (release.binding.type === AWS_KEYS) {
+          const { url, headers } = awsIdentityRequest(release, request);
+          const response = await send(url, { headers, method: 'POST', body: AWS_IDENTITY_BODY, redirect: 'error',
+            signal: AbortSignal.any([AbortSignal.timeout(10_000), store.signal(release)]) });
+          await response.body?.cancel();
+          return { body: { outcome: 'response', status: response.status } satisfies GatewayTestResponse };
+        }
         let url = requestFor(release, request);
         const oauth = release.material.mcp_oauth;
         if (oauth) {

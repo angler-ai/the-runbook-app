@@ -74,7 +74,7 @@ it('a missing live container settles metering and removes its listener before re
   const { sandboxService } = await import('../src/server.ts');
   const claims = { sub: 'step', runner_id: 'runner', claim_id: 'claim', generation: 1, exp: Date.now() / 1000 + 600 };
   const id = sandboxIdForClaim(claims);
-  const listener = { proxy_url: 'http://10.2.0.2:8888', ca_pem: 'test-ca', listener_secret: 'test' };
+  const listener = { proxy_url: 'http://10.2.0.2:8888', ca_pem: 'test-ca', listener_secret: 'test', aws_env: { AWS_REGION: 'us-east-1' } };
   const backend = {
     image: 'image',
     allocateNetwork: async () => ({ id: 'network', gatewayAddress: '10.2.0.2', bridgeGateway: '10.2.0.1' }),
@@ -104,6 +104,8 @@ it('a missing live container settles metering and removes its listener before re
     await expect(exec.handle({ caller: 'worker', params: { id }, body: {},
       request: { method: 'POST', headers: { 'x-runbook-capability': 'test' } } }))
       .rejects.toMatchObject({ status: 410, code: 'sandbox.gone' });
+    // The AWS CLI settings reach commands without an environment too.
+    expect(backend.exec.mock.lastCall?.[0]).toMatchObject({ env: { AWS_REGION: 'us-east-1' } });
     expect(service.live.size).toBe(0);
     expect(backend.destroy).toHaveBeenCalledOnce();
     expect(calls).toEqual(expect.arrayContaining([
@@ -221,7 +223,9 @@ it.each([0, 1, 124])('executes the pinned setup once and gates later commands wh
     });
     if (url.endsWith('/compute/rates')) return Response.json({ vcpu_per_second_usd: 0, gib_per_second_usd: 0, timeout_s: 60 });
     if (url.endsWith('/ledger/reserve')) return Response.json({ reservation_id: 'reservation' });
-    if (url.endsWith('/gateway/internal/sandboxes')) return Response.json(listener);
+    // The gateway's stand-in AWS keys and settings: the environment's own variables win.
+    if (url.endsWith('/gateway/internal/sandboxes')) return Response.json({ ...listener,
+      aws_env: { AWS_ACCESS_KEY_ID: 'stand-in', REGION: 'from-aws' } });
     return new Response(null, { status: 204 });
   });
   const service = sandboxService(backend as unknown as Parameters<typeof sandboxService>[0], {
@@ -244,7 +248,7 @@ it.each([0, 1, 124])('executes the pinned setup once and gates later commands wh
     await expect(invoke(exec, {})).rejects.toMatchObject({ code: 'sandbox.setup_required' });
     expect(await invoke(setup, { script: 'ignored' })).toMatchObject({ body: { exit_code, stdout: 'preparing' } });
     expect(backend.exec.mock.calls[1]).toMatchObject([
-      { env: { REGION: 'us', SECRET_TOKEN: expect.stringMatching(/^rb-placeholder-/) } },
+      { env: { AWS_ACCESS_KEY_ID: 'stand-in', REGION: 'us', SECRET_TOKEN: expect.stringMatching(/^rb-placeholder-/) } },
       { argv: ['/bin/bash', '--noprofile', '--norc', '-s'], stdin: 'printf preparing', return_partial: true },
       undefined, true,
     ]);

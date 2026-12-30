@@ -7,6 +7,7 @@ use runbook_api::{
 };
 use runbook_core::authoring::SlackAppIssue;
 use runbook_core::catalog::{CatalogStore, RunbookOrigin, RunbookRecord};
+use runbook_core::directory::OrgRole;
 use serde_json::json;
 
 const SLACK: &str = "metadata: {id: help}
@@ -16,17 +17,18 @@ spec:
 ";
 
 fn publish_source(enabled: bool, source: &str) -> runbook_api::problem::Response {
-    publish_with_issue(enabled, source, None)
+    publish_with_issue(enabled, source, None, OrgRole::Owner)
 }
 
 fn publish_with_issue(
     enabled: bool,
     source: &str,
     issue: Option<SlackAppIssue>,
+    role: OrgRole,
 ) -> runbook_api::problem::Response {
     let f = Fake::new();
     f.slack.borrow_mut().issue = issue;
-    let owner = run(f.seed());
+    let owner = run(f.seed_as(role));
     let id = format!("rb_{:026}", 7);
     let draft = run(f.store.create_runbook(
         RunbookRecord {
@@ -66,23 +68,69 @@ fn publish_with_issue(
 }
 
 #[test]
-fn slack_publish_explains_only_project_visible_causes() {
-    for (issue, message) in [
+fn slack_publish_names_the_cause_and_hides_other_projects_apps() {
+    let hidden = "was not found or is not available to this project";
+    for (issue, admin, member) in [
+        (SlackAppIssue::Unavailable, "does not exist", hidden),
         (
-            SlackAppIssue::Unavailable,
-            "was not found or is not available to this project",
+            SlackAppIssue::ProjectNotAllowed,
+            "does not allow this project",
+            hidden,
         ),
-        (SlackAppIssue::Disabled, "is disabled"),
-        (SlackAppIssue::FollowUpsOff, "has follow-ups turned off"),
+        (SlackAppIssue::Disabled, "is disabled", "is disabled"),
+        (
+            SlackAppIssue::FollowUpsOff,
+            "has follow-ups turned off",
+            "has follow-ups turned off",
+        ),
     ] {
-        let result = publish_with_issue(true, SLACK, Some(issue));
-        assert_eq!(result.status, 409);
-        assert_eq!(result.body["code"], "slack_app.unavailable");
-        assert_eq!(
-            result.body["detail"],
-            format!("Slack app help {message} (trigger ask).")
+        for (role, message) in [(OrgRole::Admin, admin), (OrgRole::Member, member)] {
+            let result = publish_with_issue(true, SLACK, Some(issue), role);
+            assert_eq!(result.status, 409);
+            assert_eq!(result.body["code"], "slack_app.unavailable");
+            assert_eq!(
+                result.body["detail"],
+                format!("Slack app help {message} (trigger ask).")
+            );
+            assert!(!format!("{result:?}").contains("confidential"));
+        }
+    }
+}
+
+#[test]
+fn a_skill_path_outside_the_project_is_refused_by_validate_and_publish() {
+    let source = "metadata: {id: help}
+spec:
+  skills: {check: ../other/skills/x}
+  steps: [{id: start, title: Start}]
+";
+    let publish = publish_source(true, source);
+    assert_eq!(publish.status, 422, "{}", publish.body);
+    assert_eq!(publish.body["code"], "spec.skill_path");
+    let f = Fake::new();
+    let owner = run(f.seed());
+    let api = AuthoringService::new(
+        f.directory.clone(),
+        f.credentials.clone(),
+        f.authoring(),
+        AuthoringLimits::default(),
+    );
+    let validate = run(api.handle(request(
+        "POST",
+        "/v1/validate",
+        Some(&owner),
+        json!({"source": source}),
+    )));
+    assert_eq!(validate.status, 200, "{}", validate.body);
+    for found in [&publish.body["errors"][0], &validate.body["diagnostics"][0]] {
+        assert_eq!(found["path"], "/spec/skills/check");
+        assert_eq!(found["line"], 3);
+        assert!(
+            found["message"]
+                .as_str()
+                .unwrap()
+                .contains("../other/skills/x")
         );
-        assert!(!format!("{result:?}").contains("confidential"));
     }
 }
 

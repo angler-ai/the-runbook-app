@@ -301,9 +301,7 @@ describe('runbooks list (UI-1)', () => {
       within(form).getByRole('button', { name: 'Continue to the builder' }),
     ).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Create with your AI agent' })).toBeInTheDocument();
-    expect(screen.getByLabelText('CLI commands')).toHaveTextContent(
-      'runbook push post-deploy.yaml --draft --project prod',
-    );
+    expect(screen.getByLabelText('Prompt')).toHaveTextContent('project "prod"');
     await expectNoAxeViolations(screen.getByRole('main'));
   });
 

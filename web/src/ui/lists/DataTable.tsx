@@ -101,7 +101,10 @@ function cellText(node: ReactNode): string {
 
 // Keep the alternative sort control at exactly the breakpoint where the header disappears.
 const layouts = {
-  default: { table: 'max-md:stacked-table', sort: 'max-md:flex' },
+  default: {
+    table: 'max-md:stacked-table',
+    sort: 'max-md:flex',
+  },
   compact: { table: '@max-[36rem]:stacked-table', sort: '@max-[36rem]:flex' },
   wide: { table: '@max-[64rem]:stacked-table', sort: '@max-[64rem]:flex' },
 };

@@ -190,7 +190,7 @@ enum CredentialCommand {
     List,
     #[command(
         about = "Create runner credential metadata from JSON",
-        long_about = "Create runner credential metadata from JSON: name, type, config, groups, sharing and optional label (never the secret; enter it afterwards with `runbook runner credential set`).\n\nAnthropic vault storage (mcp-bearer, mcp-oauth, secret, api-key): add \"storage\": \"anthropic_vault\", \"provider_id\" (a Claude API or Claude on Google Cloud provider), optional \"vault_name\" (default \"default\"), and \"sharing\": {\"projects\": [one project ID]}. secret and api-key also need \"secret_name\" (the environment variable name; not available in self-hosted sandboxes) and may set \"inject_body\". The secret you then set is written to the Anthropic vault; Runbook keeps no copy.\n\nTypes:\n  api-key         A key the gateway sets as a declared header on requests to the bound hosts\n  model-provider  A model provider's API key, added by the gateway's model endpoint\n  mcp-bearer      A bearer token the gateway adds when it calls the MCP server\n  mcp-oauth       An organization OAuth connection to an MCP server, managed by the vault\n  secret          A generic secret the gateway substitutes into requests to declared hosts (or, if a project admin allows it, puts in the sandbox environment)"
+        long_about = "Create runner credential metadata from JSON: name, type, config, groups, sharing and optional label (never the secret; enter it afterwards with `runbook runner credential set`).\n\nAnthropic vault storage (mcp-bearer, mcp-oauth, secret, api-key): add \"storage\": \"anthropic_vault\", \"provider_id\" (a Claude API or Claude on Google Cloud provider), optional \"vault_name\" (default \"default\"), and \"sharing\": {\"projects\": [one project ID]}. secret and api-key also need \"secret_name\" (the environment variable name; not available in self-hosted sandboxes) and may set \"inject_body\". The secret you then set is written to the Anthropic vault; Runbook keeps no copy.\n\nTypes:\n  api-key         A key the gateway sets as a declared header on requests to the bound hosts\n  model-provider  A model provider's API key, added by the gateway's model endpoint\n  mcp-bearer      A bearer token the gateway adds when it calls the MCP server\n  mcp-oauth       An organization OAuth connection to an MCP server, managed by the vault\n  secret          A generic secret the gateway substitutes into requests to declared hosts (or, if a project admin allows it, puts in the sandbox environment)\n  aws-keys        An IAM user access key for the AWS CLI: config {\"regions\": [\"us-east-1\"], \"services\": [\"logs\", \"ec2\"]}. The gateway signs each request. Set the field `keys`: a terminal asks for both halves; --file and stdin take {\"access_key_id\": \"...\", \"secret_access_key\": \"...\"}"
     )]
     Create {
         #[arg(long, help = "JSON file containing metadata only")]
@@ -1113,8 +1113,27 @@ fn core_vault_identity(api: &ApiClient, org: &str, install: &str) -> Exit<String
         .ok_or_else(|| fail("the core has no registered vault identity"))
 }
 
-fn read_secret() -> Exit<Zeroizing<Vec<u8>>> {
+/// Both halves of an AWS access key, as the one JSON value the vault stores.
+fn read_aws_keys() -> Exit<Zeroizing<Vec<u8>>> {
+    let prompt = |label: &str| {
+        rpassword::prompt_password(label)
+            .map(Zeroizing::new)
+            .map_err(|_| fail("cannot read secret prompt"))
+    };
+    let access_key_id = prompt("Access key ID: ")?;
+    let secret_access_key = prompt("Secret access key: ")?;
+    serde_json::to_vec(
+        &json!({"access_key_id": access_key_id.trim(), "secret_access_key": secret_access_key.trim()}),
+    )
+    .map(Zeroizing::new)
+    .map_err(|_| fail("cannot read secret prompt"))
+}
+
+fn read_secret(kind: &Value) -> Exit<Zeroizing<Vec<u8>>> {
     if io::stdin().is_terminal() {
+        if kind == "aws-keys" {
+            return read_aws_keys();
+        }
         let value = rpassword::prompt_password("Secret: ")
             .map_err(|_| fail("cannot read secret prompt"))?;
         return Ok(Zeroizing::new(value.into_bytes()));
@@ -1157,6 +1176,107 @@ fn bound_endpoint(value: &Value, allow_http: bool) -> Result<String, &'static st
         url.origin().ascii_serialization(),
         url.path().trim_end_matches('/')
     ))
+}
+
+/// The `aws-keys` services and their hosts: `id`, the host's first labels, and
+/// the one region it exists in, `global` when the host has no region, or
+/// nothing. Mirrors `aws-services.ts`; the binding vectors cover every row.
+const AWS_SERVICES: &[(&str, &str, &str)] = &[
+    ("logs", "logs", ""),
+    ("cloudwatch", "monitoring", ""),
+    ("ecs", "ecs", ""),
+    ("ec2", "ec2", ""),
+    ("rds", "rds", ""),
+    ("lambda", "lambda", ""),
+    ("elasticloadbalancing", "elasticloadbalancing", ""),
+    ("sqs", "sqs", ""),
+    ("sns", "sns", ""),
+    ("tagging", "tagging", ""),
+    ("acm", "acm", ""),
+    ("application-autoscaling", "application-autoscaling", ""),
+    ("autoscaling", "autoscaling", ""),
+    ("batch", "batch", ""),
+    ("ce", "ce", "us-east-1"),
+    ("cloudformation", "cloudformation", ""),
+    ("cloudfront", "cloudfront", "global"),
+    ("cloudtrail", "cloudtrail", ""),
+    ("codebuild", "codebuild", ""),
+    ("codedeploy", "codedeploy", ""),
+    ("codepipeline", "codepipeline", ""),
+    ("config", "config", ""),
+    ("dynamodb", "dynamodb", ""),
+    ("ecr", "api.ecr", ""),
+    ("eks", "eks", ""),
+    ("elasticache", "elasticache", ""),
+    ("elasticfilesystem", "elasticfilesystem", ""),
+    ("es", "es", ""),
+    ("events", "events", ""),
+    ("iam", "iam", "global"),
+    ("kms", "kms", ""),
+    ("organizations", "organizations", "us-east-1"),
+    ("redshift", "redshift", ""),
+    ("route53", "route53", "global"),
+    ("secretsmanager", "secretsmanager", ""),
+    ("servicequotas", "servicequotas", ""),
+    ("ssm", "ssm", ""),
+    ("states", "states", ""),
+    ("sts", "sts", ""),
+    ("wafv2", "wafv2", ""),
+    ("xray", "xray", ""),
+];
+
+fn aws_names(value: &Value, max: usize) -> Result<Vec<&str>, &'static str> {
+    let names = value
+        .as_array()
+        .filter(|names| (1..=max).contains(&names.len()))
+        .ok_or(BAD_DESTINATION)?;
+    let mut names = names
+        .iter()
+        .map(bound_text)
+        .collect::<Result<Vec<_>, _>>()?;
+    names.sort_unstable();
+    names.dedup();
+    Ok(names)
+}
+
+/// Exact hosts only. The vault refuses regions and services it doesn't know.
+fn aws_binding(config: &Value, groups: Value) -> Result<Value, &'static str> {
+    let known = |key: &String| key == "regions" || key == "services";
+    if !config
+        .as_object()
+        .is_some_and(|config| config.keys().all(known))
+    {
+        return Err(BAD_DESTINATION);
+    }
+    let regions = aws_names(&config["regions"], 10)?;
+    let region_text = |region: &&str| {
+        region
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    };
+    if !regions.iter().all(region_text) {
+        return Err(BAD_DESTINATION);
+    }
+    let services = aws_names(&config["services"], AWS_SERVICES.len())?;
+    let mut hosts = Vec::new();
+    for service in &services {
+        let (_, host, only) = AWS_SERVICES
+            .iter()
+            .find(|(id, ..)| id == service)
+            .ok_or(BAD_DESTINATION)?;
+        for region in &regions {
+            hosts.push(match *only {
+                "global" => format!("{host}.amazonaws.com"),
+                "" => format!("{host}.{region}.amazonaws.com"),
+                only => format!("{host}.{only}.amazonaws.com"),
+            });
+        }
+    }
+    hosts.sort_unstable();
+    hosts.dedup();
+    Ok(json!({
+        "type": "aws-keys", "regions": regions, "services": services, "hosts": hosts, "groups": groups,
+    }))
 }
 
 fn destination_binding(metadata: &Value) -> Result<Value, &'static str> {
@@ -1218,6 +1338,7 @@ fn destination_binding(metadata: &Value) -> Result<Value, &'static str> {
             Ok(binding)
         }
         "google-identity" => google_identity_binding(config, groups),
+        "aws-keys" => aws_binding(config, groups),
         "model-provider" => {
             let provider = bound_text(&config["provider"])?;
             let (header, format) = match provider {
@@ -1697,7 +1818,7 @@ fn set_credential(
             .map_err(|_| fail("cannot read secret from --file"))?;
         bytes
     } else {
-        read_secret()?
+        read_secret(&metadata["type"])?
     };
     if metadata["type"] == "secret" && value.len() > 16 * 1024 {
         return Err(fail("a generic secret must be at most 16 KiB"));

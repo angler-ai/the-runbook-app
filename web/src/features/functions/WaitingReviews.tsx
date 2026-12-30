@@ -9,7 +9,15 @@ import { Button } from '../../ui/primitives/button';
 import { FramedCard } from '../../ui/layout/FramedCard';
 import { useOrgContext } from '../context/OrgContext';
 
-export function WaitingReviews({ project, mine = false }: { project?: string; mine?: boolean }) {
+export function WaitingReviews({
+  project,
+  mine = false,
+  className,
+}: {
+  project?: string;
+  mine?: boolean;
+  className?: string;
+}) {
   const me = useMe();
   const { projects } = useOrgContext();
   const client = useQueryClient();
@@ -62,6 +70,7 @@ export function WaitingReviews({ project, mine = false }: { project?: string; mi
   return (
     <FramedCard
       title={(mine ? 'My open submissions' : 'Publication reviews') + ' (' + rows.length + ')'}
+      className={className}
       bodyClassName="divide-y divide-edge"
     >
       {rows.map((row) => {
@@ -69,7 +78,7 @@ export function WaitingReviews({ project, mine = false }: { project?: string; mi
         return (
           <div
             key={row.proposal_id}
-            className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm"
+            className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm"
           >
             <Link
               className="underline"

@@ -679,8 +679,8 @@ function AgentDetail({
         <TabsContent value="activity">
           {readError(activity.error)}
           {activity.data?.blocked?.length ? (
-            <section className="rounded border border-border p-3">
-              <h3 className="font-semibold">Blocked access in the last seven days</h3>
+            <section className="mb-4 rounded-lg border border-border bg-surface p-4 text-sm">
+              <h3 className="mb-1 font-semibold">Blocked access in the last seven days</h3>
               <ul>
                 {activity.data.blocked.map(({ target, layer, execution_id }, i) => (
                   <li key={i} className="break-words">

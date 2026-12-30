@@ -1208,6 +1208,12 @@ A function alias points to an invalid source path.
 
 **Fix:** use a normalized project-relative path ending in `.py` or `.ts`. Remove traversal segments.
 
+### `spec.skill_path`
+
+A path in `spec.skills` leaves the project folder or isn't normalized, such as `../other/skills/x`.
+
+**Fix:** use a project-relative path such as `./skills/x`, without `..` parts, or `skill://x`. A draft with such a path can't be saved or published. Published versions keep running.
+
 ### `spec.function_alias_invalid`
 
 A function alias is empty, uses an expression or exceeds the name limit.

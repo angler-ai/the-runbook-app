@@ -15,7 +15,10 @@ async function login(page: Page, stack: Stack, email: string) {
   await page.goto(stack.origin + '/home');
   await page.getByLabel('Email address').fill(email);
   await page.getByRole('button', { name: 'Continue with email' }).click();
-  await page.getByLabel('6-digit code').fill(await stack.code(email));
+  const code = await stack.code(email);
+  await page.getByLabel('6-digit code').fill(code);
+  // Tells text that never reached the field from a form that missed it.
+  await expect(page.getByLabel('6-digit code')).toHaveValue(code);
   await page.getByRole('button', { name: 'Verify code' }).click();
   await expect(page.getByLabel('Email address')).toHaveCount(0);
   const welcome = page.getByRole('dialog').filter({ has: page.getByLabel('Your name') });

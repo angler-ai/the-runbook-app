@@ -1,7 +1,8 @@
 import links from '../../../../api/examples/assistant-links.json';
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { AssistantMarkdown, safeUrl } from './AssistantMarkdown';
+import { safeUrl } from '../../lib/appUrl';
+import { AssistantMarkdown } from './AssistantMarkdown';
 import { applyEvent, streamTurn } from './turn';
 import type { Message } from './types';
 

@@ -27,7 +27,7 @@ import {
 } from '../../ui/primitives/dialog';
 import { nativeSelectClasses, Input } from '../../ui/primitives/input';
 import { Label } from '../../ui/primitives/label';
-import { useStartRun, useVersionForm } from './hooks';
+import { useBlockedTestSteps, useStartRun, useVersionForm } from './hooks';
 
 export interface StartRunDialogProps {
   open: boolean;
@@ -138,6 +138,7 @@ function StartRunForm({
   const versions = (versionsQuery.data?.pages ?? []).flatMap((page) => page.items);
   const form = useVersionForm(runbookId || undefined, version);
   const start = useStartRun(projectId, test);
+  const blocked = useBlockedTestSteps(test);
   const schemas = test?.form ?? form.data;
 
   const inputsSchema = schemaOf(schemas?.inputs);
@@ -369,6 +370,22 @@ function StartRunForm({
               ) : null}
             </>
           )}
+          {blocked.length > 0 ? (
+            <div role="status">
+              <p>
+                {blocked.length === 1
+                  ? 'This step will stop, and the test may not finish:'
+                  : 'These steps will stop, and the test may not finish:'}
+              </p>
+              <ul className="list-disc pl-5">
+                {blocked.map((step) => (
+                  <li key={step.step_id}>
+                    <strong className="font-medium">{step.title}</strong>: {step.message}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {schemas && hasProperties(inputsSchema) ? (
             <fieldset className="grid gap-2">
               <legend className="font-medium">Inputs</legend>

@@ -1,6 +1,6 @@
 ---
 title: Run the runner on Kubernetes
-description: Prepare a Helm runner release, gVisor isolation and external PostgreSQL.
+description: Prepare a Helm runner release, sandbox isolation and external PostgreSQL.
 sidebar:
   order: 4
 ---
@@ -12,6 +12,9 @@ enrollment IDs and Secret references for a runner-only release. The [GKE deploym
 reference for Autopilot and Google-managed infrastructure.
 
 ## Prepare sandbox isolation
+
+These steps set up gVisor, the default. If your nodes can't run it, read
+[Clusters without gVisor](#clusters-without-gvisor), then start at step 3.
 
 1. Install `runsc` and `containerd-shim-runsc-v1` on the eligible Linux
    nodes and register the handler in containerd. Create the RuntimeClass
@@ -41,6 +44,72 @@ requires a negative dry-run denial from the chart's admission policy. The
 sandbox service account has no Kubernetes API token. The chart embeds
 approved digests in the validation rule. Change the digest list through a
 Helm upgrade so the runner's allowlist and admission policy roll together.
+
+### Clusters without gVisor
+
+Sandboxes use gVisor by default (`runner.sandbox.isolation: gvisor`). If your
+nodes can't run it, set:
+
+```yaml
+runner:
+  sandbox:
+    isolation: standard
+```
+
+**The risk:** agents run code written by a model, and functions run code from
+your runbooks. In `standard` mode that code talks directly to the node's Linux
+kernel. A kernel bug could let it break out of its container and reach
+everything else on the node. With gVisor, it would have to get through gVisor
+first. Use `gvisor` wherever you can.
+
+The runner never picks `standard` for you. Without gVisor, the default mode
+refuses work with an error that names `runner.sandbox.isolation`. Any value
+other than `gvisor` or `standard` stops the install.
+
+Your cluster still needs:
+
+- **A network plugin (CNI) that enforces NetworkPolicy, including `endPort`.**
+  Before any agent or function code runs, each sandbox tries to reach cluster
+  metadata addresses, the internet, DNS, the Kubernetes API and the node's
+  kubelet. If any of them answers, the runner refuses the work and says that
+  the cluster does not block sandbox network access.
+- **Kubernetes 1.30 or later**, for the admission policy. It accepts only
+  sandboxes in the mode you chose, so change the mode through a Helm upgrade.
+- **The exclusive `restricted` namespace and default-deny policy** from the
+  steps above.
+
+Every sandbox still runs as a non-root user with no capabilities, no privilege
+escalation, the runtime's default seccomp filter, a read-only root filesystem,
+resource limits and no service account token. The runner checks these inside
+the sandbox too, and refuses work if one is missing.
+
+Keep sandboxes on their own nodes, away from the runner, your databases and
+other workloads. Label and taint a node pool, then set the same values:
+
+```yaml
+runner:
+  sandbox:
+    isolation: standard
+    nodeSelector:
+      example.com/pool: sandboxes
+    tolerations:
+      - key: example.com/sandbox
+        value: 'true'
+```
+
+In `standard` mode the runner adds these to each sandbox pod, because there is
+no RuntimeClass to do it. Give those nodes a service account or role with no
+permissions, and set the kubelet's `podPidsLimit` so one sandbox can't use up
+the node's processes. Without gVisor, Runbook sets no process limit for
+functions.
+
+`runner.sandbox.runtimeClass` has no effect on `standard` sandboxes, so the
+chart rejects a custom one. Other sandboxed runtimes, such as Kata Containers,
+aren't supported.
+
+The runner's **Overview** page, `runbook runner status`, the API and the
+`runner_status` MCP tool show the mode, with a warning while it is `standard`.
+Self-hosted sandboxes for the Anthropic Runner use the same setting.
 
 ## Configure an enrolled runner
 

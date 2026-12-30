@@ -161,7 +161,7 @@ export function RunbookArchivesTab({ runbookId }: RunbookArchivesTabProps) {
                       {isDownloading ? (
                         <Loader2 className="size-3.5 animate-spin mr-1.5" aria-hidden="true" />
                       ) : (
-                        <Download className="size-3.5 mr-1.5" aria-hidden="true" />
+                        <Download className="size-3.5" aria-hidden="true" />
                       )}
                       <span>Download</span>
                     </Button>

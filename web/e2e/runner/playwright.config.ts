@@ -9,6 +9,7 @@ export default defineConfig({
     'slack.spec.ts',
     'ui-polish.spec.ts',
     'summaries.spec.ts',
+    'sign-in.spec.ts',
   ],
   workers: 2,
   timeout: 90_000,

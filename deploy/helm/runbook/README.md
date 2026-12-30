@@ -9,7 +9,8 @@ See [Kubernetes installation](https://therunbookapp.com/getting-started/kubernet
 and [Kubernetes runner](https://therunbookapp.com/runner/kubernetes/).
 
 The chart needs Kubernetes 1.30 or later. The runner also needs an enforcing
-CNI, a gVisor RuntimeClass, and a separate restricted sandbox namespace.
+CNI, a separate restricted sandbox namespace, and a gVisor RuntimeClass unless
+you choose [standard isolation](#clusters-without-gvisor).
 Supply the application image pins and existing Secret references before
 rendering:
 
@@ -45,6 +46,26 @@ sandbox class even with this opt-out. Admission requires the exact class
 selected by sandbox-ctl and otherwise rejects any stamped class. Upgrade
 sandbox-ctl and the admission policy together.
 Changing priority or policy rolls Deployments. Allow downtime for singletons.
+
+## Clusters without gVisor
+
+`runner.sandbox.isolation` is `gvisor` by default. Set it to `standard` only if
+your nodes can't run gVisor. Agents run code written by a model, and in
+`standard` mode that code shares the node's kernel: a kernel bug could let it
+reach everything else on the node.
+
+- Run sandboxes on separate nodes. Set `runner.sandbox.nodeSelector` and
+  `runner.sandbox.tolerations`; in this mode the runner adds them to each
+  sandbox pod. Set the kubelet's `podPidsLimit` on those nodes.
+- The cluster still needs a CNI that enforces NetworkPolicy with `endPort`, and
+  the restricted sandbox namespace. Each sandbox tests the network before any
+  agent or function code runs, and the runner refuses work if it is open.
+- The runner never falls back to `standard`. Without gVisor, the default mode
+  refuses work and names this setting.
+- `runner.sandbox.runtimeClass` applies only to `gvisor`.
+
+See [Clusters without gVisor](https://therunbookapp.com/runner/kubernetes/#clusters-without-gvisor)
+for the full list.
 
 ## Runner restarts
 

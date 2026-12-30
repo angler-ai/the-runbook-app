@@ -64,7 +64,7 @@ export function workerClients(config: Config, fetcher = fetch, functionSupport =
       const budgetDetail = process === 'sandbox-ctl' && response.status === 402 && printable(detail, 240) ? detail : undefined;
       const message = result?.error?.message;
       const startReason = process === 'sandbox-ctl' && (route === '/internal/sandboxes' || route === '/internal/functions') &&
-        code === 'sandbox.unavailable'
+        (code === 'sandbox.unavailable' || code === 'sandbox.runtime_attestation_failed')
         ? Object.values(sandboxStart).find((safe) => safe === message) : undefined;
       const reason = process === 'api' && response.status >= 400 && response.status < 500 && printable(message, 500)
         ? message : startReason;

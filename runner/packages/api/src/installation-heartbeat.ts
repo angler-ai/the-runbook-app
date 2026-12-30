@@ -175,6 +175,7 @@ export async function sendInstallationHeartbeat(options: HeartbeatOptions): Prom
         }
       }))).every(Boolean);
     const supported = workerHealth.get('runbook-function-protocol') === String(FUNCTION_PROTOCOL);
+    let sandboxIsolation: components['schemas']['SandboxIsolation'] | undefined;
     const functions = supported ? await fetcher(`${runner.worker_url!}/health/function`, {
       signal: AbortSignal.timeout(5000), redirect: 'error',
     }).then(async (response) => {
@@ -182,12 +183,15 @@ export async function sendInstallationHeartbeat(options: HeartbeatOptions): Prom
       const payload: unknown = await response.json();
       if (!record(payload) || payload.protocol_version !== FUNCTION_PROTOCOL || !Array.isArray(payload.environments) ||
           !payload.environments.every(validEnvironmentPin) || !Array.isArray(payload.catalog)) return undefined;
-      return payload as unknown as FunctionRunnerCapability;
+      const { sandbox_isolation: isolation, ...capability } = payload;
+      if (isolation === 'gvisor' || isolation === 'standard') sandboxIsolation = isolation;
+      return capability as unknown as FunctionRunnerCapability;
     }).catch(() => undefined) : undefined;
     const observation = supported ? await functionObservation(options, runner.id, functions,
       workerHealth.get('runbook-function-invocations') === 'disabled')
       : { function_restrictions: { withdrawn: true } };
     return { id: runner.id, status: 'ready', capacity: runner.capacity, running, version, ...observation,
+      ...(sandboxIsolation && { sandbox_isolation: sandboxIsolation }),
       ...(supportsDecisions && { decision_contract: DECISION_CONTRACT }) };
   }));
   const response = await fetcher(`${options.coreUrl}/v1/runner-installs/${encodeURIComponent(options.installId)}/heartbeat`, {

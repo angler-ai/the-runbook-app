@@ -494,7 +494,8 @@ runbook run <COMMAND>
 - [`continue`](#runbook-run-continue): Continue from the previewed source sequence.
 - [`comment`](#runbook-run-comment)
 - [`record-result`](#runbook-run-record-result): Amend a timed-out step without running it again. Human project admins.
-- [`test`](#runbook-run-test): Test a draft revision. A write-labelled agent host blocks the test before it starts. Agents need everyday actions enabled. Functions require the browser.
+- [`test-check`](#runbook-run-test-check): List the steps a draft test would block because of their connections. Starts nothing. Agents need everyday actions enabled. Functions require the browser.
+- [`test`](#runbook-run-test): Test a draft revision. A write-labelled agent host blocks the test before it starts. Other steps that need write access fail when reached. List them first with check_runbook_draft_test (runbook run test-check). Agents need everyday actions enabled. Functions require the browser.
 - [`start`](#runbook-run-start): Start an execution
 - [`get`](#runbook-run-get): Get an execution's details
 - [`list`](#runbook-run-list): List executions
@@ -707,9 +708,25 @@ runbook run record-result <STEP_RUN_ID> [OPTIONS]
 - `--verdict <VERDICT>`
 - `--idempotency-key <IDEMPOTENCY_KEY>`: Reuse the same key when retrying the same change
 
+### `runbook run test-check`
+
+List the steps a draft test would block because of their connections. Starts nothing. Agents need everyday actions enabled. Functions require the browser.
+
+```text
+runbook run test-check <RUNBOOK> [OPTIONS]
+```
+
+**Arguments**
+
+- `RUNBOOK`: Required.
+
+**Options**
+
+- `--json`: Output JSON
+
 ### `runbook run test`
 
-Test a draft revision. A write-labelled agent host blocks the test before it starts. Agents need everyday actions enabled. Functions require the browser.
+Test a draft revision. A write-labelled agent host blocks the test before it starts. Other steps that need write access fail when reached. List them first with check_runbook_draft_test (runbook run test-check). Agents need everyday actions enabled. Functions require the browser.
 
 ```text
 runbook run test <RUNBOOK> [OPTIONS]
@@ -3464,6 +3481,7 @@ Types:
   mcp-bearer      A bearer token the gateway adds when it calls the MCP server
   mcp-oauth       An organization OAuth connection to an MCP server, managed by the vault
   secret          A generic secret the gateway substitutes into requests to declared hosts (or, if a project admin allows it, puts in the sandbox environment)
+  aws-keys        An IAM user access key for the AWS CLI: config &#123;"regions": ["us-east-1"], "services": ["logs", "ec2"]&#125;. The gateway signs each request. Set the field `keys`: a terminal asks for both halves; --file and stdin take &#123;"access_key_id": "...", "secret_access_key": "..."&#125;
 
 ```text
 runbook runner credential create [OPTIONS]

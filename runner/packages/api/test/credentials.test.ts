@@ -283,6 +283,47 @@ it.skipIf(!hasTestDatabase)('defaults a new model credential to read and preserv
   }
 });
 
+it.skipIf(!hasTestDatabase)('warns when a saved agent or connection uses a host the organization does not allow', async () => {
+  const db = await createTestDatabase();
+  try {
+    const pool = db.pool('api');
+    await db.admin().query(`INSERT INTO groups(group_id,name,kind,projects) VALUES ('g','Group','native','["p"]'), ('claude','Claude','anthropic','["p"]');
+      UPDATE policy SET default_egress = '[{"host":"open.example","label":"write"},{"host":"reads.example","label":"read"},{"host":"private.example","label":"read"}]'`);
+    const claims = {
+      iss: 'core', aud: 'runner:install', jti: 'once', iat: 0, exp: 60, org_id: 'org', user_id: 'user', session_hash: 'session',
+      org_role: 'admin', principal: 'human', project_roles: { p: 'admin' }, scopes: ['runner:read', 'runner:admin'], htm: 'POST', htu: '', bh: '',
+    } satisfies UserAssertionClaims;
+    const handle = publicResources(pool, { role: 'api', listen: { host: '', port: 0 }, urls: {}, inboundTokens: {}, outboundTokens: {} }, async () => {});
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => Response.json(await writeCredentialMetadata(db.pool('vault'), claims,
+      JSON.parse(Buffer.from(init.body as Uint8Array).toString()), /credential-metadata\/(.+)$/.exec(url)?.[1])));
+    const call = async (method: string, path: string, body?: unknown) => (await handle({ method, target: `/runner/v1${path}`, claims, body,
+      assertion: { token: 'fresh', rawBody: Buffer.from(JSON.stringify(body ?? null)) } })).body as { id: string; warnings?: unknown[] };
+    const blocked = { code: 'egress.host_not_allowed', host: 'api.example',
+      message: "The organization doesn't allow api.example, so requests to it are blocked. An organization admin can change Default egress on the runner Policy page." };
+
+    const agent = { name: 'checker', group_id: 'g', egress: [{ host: 'API.example', label: 'read' }, { host: 'open.example', label: 'write' }, { host: 'reads.example', label: 'write' }] };
+    const saved = await call('POST', '/projects/p/agents', agent);
+    expect(saved.warnings).toEqual([blocked, expect.objectContaining({ code: 'egress.host_read_only', host: 'reads.example' })]);
+    // It never lists what else the organization allows.
+    expect(JSON.stringify(saved)).not.toContain('private.example');
+    expect((await call('GET', `/projects/p/agents/${saved.id}`)).warnings).toEqual(saved.warnings);
+    // Anthropic's cloud sandbox never goes through this policy.
+    expect(await call('POST', '/projects/p/agents', { ...agent, name: 'cloud', group_id: 'claude' })).not.toHaveProperty('warnings');
+
+    const connection = { name: 'key', type: 'api-key', label: 'read', config: { hosts: ['api.example'], header_name: 'authorization', header_format: 'Bearer {}' } };
+    const created = await call('POST', '/credentials', connection);
+    expect(created.warnings).toEqual([blocked]);
+    expect((await call('GET', `/credentials/${created.id}`)).warnings).toEqual([blocked]);
+
+    await db.admin().query(`UPDATE policy SET default_egress = '[{"host":"api.example","label":"write"},{"host":"open.example","label":"write"},{"host":"reads.example","label":"write"}]'`);
+    expect(await call('PATCH', `/projects/p/agents/${saved.id}`, { description: 'Checks' })).not.toHaveProperty('warnings');
+    expect(await call('GET', `/credentials/${created.id}`)).not.toHaveProperty('warnings');
+  } finally {
+    vi.unstubAllGlobals();
+    await db.drop();
+  }
+});
+
 it.skipIf(!hasTestDatabase)('reserves sharing writes for the vault', async () => {
   const db = await createTestDatabase();
   try {

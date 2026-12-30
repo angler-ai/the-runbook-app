@@ -112,8 +112,9 @@ func functionIsolation(kube bool) error {
 		seccompFilter = 2
 		rlimitNproc   = 6
 	)
-	// Docker already enforces a per-container cgroup PID limit. Linux's
-	// RLIMIT_NPROC on Docker also counts this UID in other containers.
+	// Docker already enforces a per-container cgroup PID limit. Without
+	// gVisor, Linux's RLIMIT_NPROC also counts this UID in other containers
+	// on the host, so "docker" and "kube-standard" leave it alone.
 	if kube {
 		limit := syscall.Rlimit{Cur: 32, Max: 32}
 		if err := syscall.Setrlimit(rlimitNproc, &limit); err != nil {
@@ -130,8 +131,12 @@ func functionIsolation(kube bool) error {
 	return nil
 }
 
+func functionBackend(name string) bool {
+	return name == "docker" || name == "kube" || name == "kube-standard"
+}
+
 func functionChild(args []string) int {
-	if len(args) < 2 || (args[0] != "kube" && args[0] != "docker") {
+	if len(args) < 2 || !functionBackend(args[0]) {
 		return 125
 	}
 	// seccomp via prctl applies to this OS thread. execve on that same
@@ -244,7 +249,7 @@ func (out *functionOutput) Write(data []byte) (int, error) {
 
 func runFunction(input request, backend string) int {
 	runtime.GOMAXPROCS(2)
-	if (backend != "docker" && backend != "kube") || len(input.Argv) != 3 || len(input.Stdin) > 64<<10 || input.Timeout <= 0 || input.Timeout > 300 {
+	if !functionBackend(backend) || len(input.Argv) != 3 || len(input.Stdin) > 64<<10 || input.Timeout <= 0 || input.Timeout > 300 {
 		return 125
 	}
 	// Hide broker state and inherited descriptors from same-UID user code.

@@ -126,7 +126,7 @@ same runbook tools, approvals, budgets and audit.
 | --- | --- | --- | --- | --- | --- | --- |
 | Who runs the agent loop | Runbook's runner worker | Anthropic (Claude Managed Agents) | Anthropic (Claude Managed Agents) | Anthropic (Claude Managed Agents) | Anthropic (Claude Managed Agents) | Your own agent, a script or a person |
 | Models | Claude (Claude API or Vertex AI), Gemini on Vertex AI, OpenAI-compatible | Claude | Claude | Claude | Claude | Any |
-| Where commands and file edits run | gVisor sandbox on your cluster | Anthropic's cloud sandbox | gVisor sandbox on your cluster | Anthropic's cloud sandbox | gVisor sandbox on your cluster | Wherever your agent runs |
+| Where commands and file edits run | Sandbox on your cluster, gVisor by default | Anthropic's cloud sandbox | Sandbox on your cluster, gVisor by default | Anthropic's cloud sandbox | Sandbox on your cluster, gVisor by default | Wherever your agent runs |
 | Who bills the model | Your model provider | Anthropic | Anthropic | Google Cloud Marketplace | Google Cloud Marketplace | You |
 | Session runtime charge | None | Billed by Anthropic | Billed by Anthropic | Billed through Google Cloud | Billed through Google Cloud | None |
 | How Runbook signs in to the model | Provider key in Runbook's vault, or the cluster's Google identity for Vertex AI | Claude API key in Runbook's vault | Claude API key, plus an environment key from the Claude Console for each self-hosted environment | The cluster's Google identity (`roles/claude.user`), no key | The cluster's Google identity, no key | Not applicable |
@@ -156,9 +156,9 @@ same runbook tools, approvals, budgets and audit.
 | Connect your agent or install the runner | [Agents](https://docs.therunbook.app/agents/) and [runner setup](https://docs.therunbook.app/runner/setup/) |
 | Install the CLI or configure sign-in | [CLI quick start](https://docs.therunbook.app/getting-started/cli/) and [multi-factor sign-in](https://docs.therunbook.app/security/multi-factor/) |
 
-## Upgrade to v0.8.1
+## Upgrade to v0.8.2
 
-Read the [v0.8.1 release notes](https://docs.therunbook.app/changelog/#081)
+Read the [v0.8.2 release notes](https://docs.therunbook.app/changelog/#082)
 first. If you are upgrading from 0.3.2 or earlier, also read the
 [v0.4.0 release notes](https://docs.therunbook.app/changelog/#040): a rollback
 to 0.3.2 needs extra steps, and signing secrets for webhook triggers need
@@ -195,7 +195,8 @@ If you're upgrading from 0.1.x, also complete the following v0.2.0 steps.
    with `RUNNER_CONNECTION_PRESETS` (or Terraform's
    `runner_connection_presets`).
 
-See the [v0.8.1 release notes](https://docs.therunbook.app/changelog/#081),
+See the [v0.8.2 release notes](https://docs.therunbook.app/changelog/#082),
+[v0.8.1 release notes](https://docs.therunbook.app/changelog/#081),
 [v0.8.0 release notes](https://docs.therunbook.app/changelog/#080),
 [v0.7.3 release notes](https://docs.therunbook.app/changelog/#073),
 [v0.7.2 release notes](https://docs.therunbook.app/changelog/#072),

@@ -290,6 +290,18 @@ it('leaves out only a connection whose request policy this release cannot read',
   expect(Object.keys(bindings)).toEqual(['readable']);
 });
 
+it('publishes AWS keys with their hosts and the read and write routes the gateway enforces', async () => {
+  const binding = { type: 'aws-keys', regions: ['us-east-1'], services: ['logs'], hosts: ['logs.us-east-1.amazonaws.com'], groups: 'all' };
+  const row = (name: string, label: string) => ({ id: name, name, type: 'aws-keys', label, fingerprint: 'a'.repeat(64), binding });
+  const query = vi.fn().mockResolvedValue({ rows: [row('viewer', 'read'), row('operator', 'write')] });
+  const bindings = await functionBindingsForProject({ query } as unknown as pg.Pool, 'org', 'rg_native', 'p', false, true);
+  expect(bindings.viewer).toMatchObject({ pin: { privilege: 'read', permits_mutation: false },
+    rules: { type: 'aws-keys', hosts: binding.hosts, regions: ['us-east-1'], services: ['logs'],
+      request_policy: { routes: [{ id: 'aws-read', effect: 'read' }] } } });
+  expect(bindings.operator).toMatchObject({ pin: { privilege: 'write', permits_mutation: true },
+    rules: { request_policy: { routes: [{ id: 'aws-read' }, { id: 'aws-write', effect: 'write' }] } } });
+});
+
 it('commits every hidden binding input and omits comparisons without an exact canonical fingerprint',async()=>{
  const {bindingHash}=await import('@runbook/runner-shared/binding');
  const select=async(key:string,source:string,hosts:string[],valid=true)=>{
@@ -306,4 +318,18 @@ it('commits every hidden binding input and omits comparisons without an exact ca
  expect(await select('epoch','other-reference',['a'])).not.toBe(first);
  expect(await select('rotation','private-reference',['a'])).not.toBe(first);
  expect(await select('epoch','private-reference',['a'],false)).toBeUndefined();
+});
+
+it('reports the sandbox isolation the controller uses, beside the function capability', async () => {
+  const functions = { protocol_version: 1, environments: [], catalog: [] };
+  for (const [reported, expected] of [['standard', 'standard'], ['gvisor', 'gvisor'], ['other', undefined], [undefined, undefined]]) {
+    const fetcher = vi.fn<typeof fetch>(async (input) => new URL(String(input)).pathname === '/health/function'
+      ? Response.json({ ...functions, sandbox_isolation: reported })
+      : new Response(null, { status: 204, headers: { 'runbook-function-protocol': '1' } }));
+    await sendInstallationHeartbeat({ coreUrl: 'http://core', installId: 'ri_test', token: 'test-token', states: new RunnerStates(),
+      runners: [NATIVE], pool: { query: vi.fn().mockResolvedValue({ rows: [] }) } as unknown as pg.Pool, fetch: fetcher });
+    const entry = JSON.parse(fetcher.mock.lastCall?.[1]?.body as string).runners[0];
+    expect(entry.sandbox_isolation).toBe(expected);
+    expect(entry.functions).toEqual(functions);
+  }
 });

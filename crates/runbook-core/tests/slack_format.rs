@@ -123,6 +123,46 @@ fn contact_redaction_preserves_ordinary_numbers() {
 }
 
 #[test]
+fn escaped_contacts_are_removed_without_touching_other_numbers() {
+    for text in [
+        r"john@example\.com",
+        r"john\.doe\@example\.co\.uk",
+        r"john\_doe\+ops@mail\-host.com",
+    ] {
+        assert_eq!(
+            slack_messages(text, "", true),
+            ["[email removed]"],
+            "{text}"
+        );
+    }
+    for text in [
+        r"415\-555\-0100",
+        r"\(415\) 555\-0100",
+        r"1\-415\-555\-0100",
+        r"415\.555\.0100",
+        r"\+1 415\-555\-0100",
+    ] {
+        assert_eq!(
+            slack_messages(text, "", true),
+            ["[phone removed]"],
+            "{text}"
+        );
+    }
+    for text in [
+        r"2026\-12\-27",
+        r"\#415\-555\-0100",
+        r"\$415\-555\-0100",
+        r"order 415\-555\-0100",
+        r"v1\.24\.3 and 10\.0\.0\.1",
+        r"INC\-12345678 and 1\.234\.567",
+        r"C:\logs\app",
+        "exe_01ARZ3NDEKTSV4RRFFQ69G5FAV 1764547200000",
+    ] {
+        assert_eq!(slack_messages(text, "", true), [text]);
+    }
+}
+
+#[test]
 fn long_answers_split_between_lines_or_words() {
     let list = (1..=90)
         .map(|n| format!("{n}. A line long enough to need several messages in Slack."))

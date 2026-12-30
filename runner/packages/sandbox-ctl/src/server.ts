@@ -10,6 +10,7 @@ import { sandboxIdForClaim, type CapabilityVerifier } from '@runbook/runner-shar
 import type { Config } from '@runbook/runner-shared/config';
 import type { CreateSandboxRequest, ExecRequest, SandboxListenerResponse } from '@runbook/runner-shared/contracts/internal';
 import { HttpError, type Route, type RouteContext } from '@runbook/runner-shared/http';
+import type { Logger } from '@runbook/runner-shared/log';
 import type { GrantClaims } from '@runbook/runner-shared/contracts/core';
 import { type DockerSandbox, DockerSandboxBackend, type SandboxNetwork } from './docker.ts';
 import { KubernetesSandboxBackend } from './kubernetes.ts';
@@ -40,7 +41,7 @@ export interface RunningSandbox {
 
 export function sandboxService(backend: DockerSandboxBackend | KubernetesSandboxBackend, config: Config,
   verifier: Pick<CapabilityVerifier, 'verifyCapability'>, onDestroyed: (id: string) => void = () => {},
-  options: { kubernetes?: boolean; environments?: boolean } = {}) {
+  options: { kubernetes?: boolean; environments?: boolean; log?: Pick<Logger, 'info'> } = {}) {
   const compute = computeClient(config);
   const live = new Map<string, RunningSandbox>();
   const creating = new Map<string, AbortController>();
@@ -77,12 +78,14 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
     if (existing) return existing;
     entry.fenced = true;
     const task = (async () => {
+      const removing = performance.now();
       // Revoke the listener even if the pod API cannot delete the sandbox.
       const [removal, listener] = await Promise.allSettled([
         backend.destroy(id, network),
         entry.function && !entry.sandbox.listener.proxy_url ? Promise.resolve() : deleteListener(id, entry.capability),
       ]);
       if (removal.status === 'rejected' && entry.stopped === undefined) throw removal.reason;
+      const remove_ms = Math.round(performance.now() - removing);
       clearTimeout(entry.timer);
       entry.stopped ??= Math.floor(performance.now());
       entry.stoppedAt ??= Date.now();
@@ -94,6 +97,8 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
       if (listener.status === 'rejected') throw listener.reason;
       live.delete(id);
       onDestroyed(id);
+      options.log?.info('sandbox stopped', { step_run_id: entry.claims.sub, remove_ms,
+        ms: Math.round(performance.now() - removing) });
     })().finally(() => deleting.delete(id));
     deleting.set(id, task);
     return task;
@@ -183,6 +188,7 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
         // The gateway makes the credential variables: placeholders it
         // recognizes, or a real value where a project admin allowed it.
         let credentialEnv: Record<string, string> | undefined;
+        let awsEnv: Record<string, string> | undefined;
         const variables = environment?.credential_variables;
         const provision = async () => {
           listenerRequested = true;
@@ -196,9 +202,12 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
             ? !isIPv4(proxy.hostname) || Number(proxy.port) < 20000 || Number(proxy.port) > 29999
             : proxy.hostname !== network!.gatewayAddress) || proxy.username || proxy.password ||
             !proxy.port || !listener.listener_secret || !listener.ca_pem) throw unavailable();
-          if (listener.env !== undefined && (typeof listener.env !== 'object' || listener.env === null ||
-              Object.values(listener.env).some((value) => typeof value !== 'string'))) throw unavailable();
+          for (const env of [listener.env, listener.aws_env]) {
+            if (env !== undefined && (typeof env !== 'object' || env === null ||
+                Object.values(env).some((value) => typeof value !== 'string'))) throw unavailable();
+          }
           credentialEnv = listener.env;
+          awsEnv = listener.aws_env;
           const { proxy_url, listener_secret, ca_pem } = listener;
           return { proxy_url, listener_secret, ca_pem };
         };
@@ -263,11 +272,14 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
               value.startsWith(CREDENTIAL_PLACEHOLDER_PREFIX)) throw unavailable();
           await backend.writeCredentialFile(sandbox, variable.file, value, signal);
         }
+        // The environment's own variables win, e.g. another AWS_REGION.
+        if (awsEnv) sandbox.env = awsEnv;
         if (environment) {
           const names = variables
             ? variables.filter(({ file }) => !file).map(({ name }) => name)
             : environment.credential_names;
           sandbox.env = {
+            ...awsEnv,
             ...environment.env,
             ...Object.fromEntries(names.flatMap((name) => {
               if (credentialEnv && Object.hasOwn(credentialEnv, name)) return [[name, credentialEnv[name]!]];
@@ -377,7 +389,8 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
         const approved = await backend.requireLocalImage(image).then(() => true, () => false);
         return approved ? entry : { ...entry, status: 'missing' as const };
       }));
-      return { body: { protocol_version: FUNCTION_PROTOCOL, catalog, environments: catalog
+      return { body: { protocol_version: FUNCTION_PROTOCOL,
+        ...(backend instanceof KubernetesSandboxBackend && { sandbox_isolation: backend.isolation }), catalog, environments: catalog
         .filter(({ status }) => status === 'available' || status === 'deprecated').map(({ pin }) => pin) } };
     },
   }, {
@@ -401,6 +414,9 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
       }
       const timeout = () => new HttpError(408, 'sandbox.exec_timeout', 'function deadline elapsed');
       const startWall = Date.now();
+      const received = performance.now();
+      let reserved = received;
+      let running: number | undefined;
       // The step's timeout is run time, counted from when the sandbox starts
       // on a node. Waiting for a node is bounded by provisionMs instead. The
       // core's signed deadline (fn.deadline_ms) caps both.
@@ -420,13 +436,12 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
       const window = new AbortController();
       let windowTimer: NodeJS.Timeout | undefined;
       try {
-        const environment = await compute.functionEnvironment(capability);
+        const [environment, rates] = await Promise.all([compute.functionEnvironment(capability), compute.rates(capability)]);
         const { image, runtime } = environment;
         const pin = fn.execution.environment;
         if (!pinnedImage.test(image) || !image.endsWith(`@${pin.image_digest}`) || !validRuntime(runtime) ||
           runtime.profile !== pin.profile || runtime.release !== pin.release) throw unavailable();
         if (backend instanceof DockerSandboxBackend) await backend.requireLocalImage(image);
-        const rates = await compute.rates(capability);
         const runLimit = Math.min(runMs, environment.timeout_s * 1000, rates.timeout_s * 1000);
         // The sandbox's own lifetime, also used for its activeDeadlineSeconds
         // and compute hold; both count from the start on a node.
@@ -447,12 +462,14 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
         const reservation = await compute.reserve(capability, 'small', { ...rates, timeout_s: allowance / 1000 }, profile, 'function', retry);
         if ('level' in reservation) return { status: 402, body: reservation };
         hold = reservation;
+        reserved = performance.now();
         bounded.throwIfAborted();
         // Invocation source reads use the same authenticated listener as
         // connections. The core checks the reviewed source grant on each read.
         const needsListener = fn.purpose.kind === 'invocation' || Object.keys(fn.execution.connections).length > 0;
         network = needsListener || options.kubernetes ? await backend.allocateNetwork(id) : { id: 'none' };
         const provision = async (): Promise<SandboxListenerResponse> => {
+          running = performance.now();
           bounded.throwIfAborted();
           if (claims.exp * 1000 - Date.now() < 15_000) {
             const fresh = await refreshedGrant(config, verifier, claims);
@@ -497,6 +514,10 @@ export function sandboxService(backend: DockerSandboxBackend | KubernetesSandbox
         await compute.sandbox(id, 'started', sandbox.startedAt);
         await compute.sandbox(id, 'ready');
         bounded.throwIfAborted();
+        const ready = performance.now();
+        options.log?.info('function sandbox ready', { step_run_id: claims.sub, reserve_ms: Math.round(reserved - received),
+          start_ms: Math.round((running ?? ready) - reserved), check_ms: Math.round(ready - (running ?? ready)),
+          ms: Math.round(ready - received) });
         return { status: 201, body: { sandbox_id: id } };
       } catch (error) {
         if (entry) await destroy(entry).catch(() => undefined);

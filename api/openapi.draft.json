@@ -10420,6 +10420,17 @@
             "minimum": 0,
             "type": "integer"
           },
+          "sandbox_isolation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SandboxIsolation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Kubernetes only. Docker runners and older runners omit it."
+          },
           "status": {
             "description": "The runner's own state, e.g. `ready`, `draining`, `frozen`.",
             "type": "string"
@@ -10751,6 +10762,13 @@
               "string",
               "null"
             ]
+          },
+          "warnings": {
+            "description": "Plain warnings about how the installation is set up.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -10867,6 +10885,17 @@
             "minimum": 0,
             "type": "integer"
           },
+          "sandbox_isolation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SandboxIsolation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How this runner's sandboxes are isolated, as last reported. Absent for\nDocker runners, Anthropic runners and older releases. Self-hosted\nAnthropic sandboxes use the native runner's."
+          },
           "status": {
             "type": "string"
           },
@@ -10941,6 +10970,21 @@
           "node@26"
         ],
         "type": "string"
+      },
+      "SandboxIsolation": {
+        "description": "How a Kubernetes runner separates sandboxes from their node.",
+        "oneOf": [
+          {
+            "const": "gvisor",
+            "description": "Each sandbox has its own gVisor kernel.",
+            "type": "string"
+          },
+          {
+            "const": "standard",
+            "description": "Sandboxes are ordinary containers that share the node's kernel.",
+            "type": "string"
+          }
+        ]
       },
       "SaveDraftRequest": {
         "description": "Save only; the HTTP If-Match header selects the expected revision.",
@@ -49436,6 +49480,207 @@
       }
     },
     "/v1/runbooks/{rb}/test-runs": {
+      "get": {
+        "description": "Names the steps a test of the saved draft would block because of their connections. Starts nothing. Steps inside a called runbook are not listed.",
+        "operationId": "get_v1_runbooks__rb__test-runs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rb",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "blocked_steps": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "code": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "step_id": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "step_id",
+                          "title",
+                          "code",
+                          "message"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "revision": {
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "revision",
+                    "blocked_steps"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Steps a test would block, in runbook order. Empty when none are."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": [
+              "auth.scope_missing",
+              "auth.forbidden",
+              "tokens.project_not_covered"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Function request rejected.",
+            "x-error-codes": []
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "x-implementation": "implemented",
+        "x-required-scopes": [
+          "runbooks:write"
+        ]
+      },
       "post": {
         "description": "Human editors can seal a saved revision for seven days. An agent with a reachable host labelled write returns 422 test.write_connection before start. Other steps needing write access are blocked before dispatch.",
         "operationId": "post_v1_runbooks__rb__test-runs",

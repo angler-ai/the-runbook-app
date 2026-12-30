@@ -2,7 +2,7 @@
 import { defineGallery } from '../../gallery/registry';
 import type { RunbookRow } from './catalog';
 import { RunbookList, type RunbookLinks } from './RunbookList';
-import { AgentCreatePanel } from './RunbooksEmpty';
+import { AgentSetupSteps } from './AgentSetup';
 
 const NOW = Date.parse('2026-11-13T17:00:00Z');
 const MIN = 60_000;
@@ -105,8 +105,8 @@ export default [
     title: 'Create with your AI agent',
     examples: [
       {
-        name: 'CLI and MCP',
-        render: () => <AgentCreatePanel origin="https://runbook.example.com" project="ops" />,
+        name: 'Setup steps',
+        render: () => <AgentSetupSteps origin="https://runbook.example.com" project="ops" />,
       },
     ],
   }),

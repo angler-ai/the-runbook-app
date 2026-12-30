@@ -89,6 +89,9 @@ it('self_hosted_session_creates_and_destroys_sandbox', async () => {
   });
   stops.push(() => h.fake.stop());
   h.view.profile_verification = 'profile-revision';
+  // The environment names a tag; the API gives the step the digest that tag was pinned to.
+  const image = `registry.example/ops@sha256:${'a'.repeat(64)}`;
+  h.view.step.environment = { image, has_setup: true };
   h.view.step.credentials = [{ credential_id: 'cr_proxy', delivery: 'proxy' }, { credential_id: 'cr_mcp', delivery: 'mcp' }];
   h.clients.queue.push({ step_run_id: 'sr_1', slot_id: 'slot_1' });
   const coordinator = createCoordinator(h.deps);
@@ -105,7 +108,7 @@ it('self_hosted_session_creates_and_destroys_sandbox', async () => {
   // The sandbox was created for the claim before the session, with the environment's image and the step's size,
   // its setup ran, and the row records it.
   expect(h.clients.calls('sandbox-ctl', '/internal/sandboxes')[0]!.options.body).toEqual({
-    capability: capabilityFor('sr_1', { id: 'cl_sr_1', generation: 1 }), size: 'small', image: 'registry.example/ops:1' });
+    capability: capabilityFor('sr_1', { id: 'cl_sr_1', generation: 1 }), size: 'small', image });
   expect(h.clients.calls('sandbox-ctl').map(({ route }) => route).slice(0, 2))
     .toEqual(['/internal/sandboxes', `/internal/sandboxes/${sandbox}/setup`]);
   expect(h.api.sessions.get('sr_1')).toMatchObject({ session_id: session.id, sandbox_id: sandbox, status: 'running' });

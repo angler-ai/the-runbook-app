@@ -96,12 +96,21 @@ export function OrganizationAdminPage({
   const [localTab, setLocalTab] = useState('members');
   const analytics = canReadAnalytics(me.data);
   const selected = search?.tab ?? localTab;
+  const hasProjectAdminScope = Boolean(me.data?.credential.scopes?.includes('project:admin'));
+  const runner = useRunnerStatus(me.data?.org.id);
+  // Task 16c: the Runners tab, once a runner has joined (a group exists).
+  const runnerStatus =
+    runner.data && runner.data.status !== 'none' && runner.data.groups.length > 0
+      ? runner.data
+      : undefined;
+  // Only the tabs shown below. Another one, such as from an old link, opens
+  // Members. Runners waits for its first answer, so its link doesn't flash Members.
   const tab = [
     'members',
     'projects',
-    'runners',
     'assistant',
-    'slack-apps',
+    ...(runnerStatus || runner.isLoading ? ['runners'] : []),
+    ...(hasProjectAdminScope ? ['slack-apps'] : []),
     'teams',
     'tokens',
     'security',
@@ -157,14 +166,8 @@ export function OrganizationAdminPage({
       </span>
     ));
   }
-  const runner = useRunnerStatus(me.data?.org.id);
   const isOwnerOrAdmin = me.data?.org.role === 'owner' || me.data?.org.role === 'admin';
   const isOwner = me.data?.org.role === 'owner';
-  // Task 16c: the Runners tab, once a runner has joined (a group exists).
-  const runnerStatus =
-    runner.data && runner.data.status !== 'none' && runner.data.groups.length > 0
-      ? runner.data
-      : undefined;
   const runnerAdmin = Boolean(me.data?.credential.scopes?.includes('runner:admin'));
   const resetMfaMutation = useResetMemberMfa(orgId);
 
@@ -188,7 +191,6 @@ export function OrganizationAdminPage({
       );
     }
   }
-  const hasProjectAdminScope = Boolean(me.data?.credential.scopes?.includes('project:admin'));
   const hasTokensManageScope = Boolean(me.data?.credential.scopes?.includes('tokens:manage'));
 
   // Data queries
@@ -483,7 +485,7 @@ export function OrganizationAdminPage({
                             </div>
                           </td>
                           <td role="cell" data-label="Role" className="px-4 py-3">
-                            <span className="inline-flex rounded border border-border px-2 py-0.5 text-xs capitalize text-fg">
+                            <span className="inline-flex rounded border border-border px-2 py-0.5 text-xs whitespace-nowrap capitalize text-fg">
                               {user.role}
                             </span>
                           </td>
@@ -603,7 +605,7 @@ export function OrganizationAdminPage({
                             {inv.email}
                           </td>
                           <td role="cell" data-label="Role" className="px-4 py-3">
-                            <span className="inline-flex rounded border border-border px-2 py-0.5 text-xs capitalize text-fg">
+                            <span className="inline-flex rounded border border-border px-2 py-0.5 text-xs whitespace-nowrap capitalize text-fg">
                               {inv.role}
                             </span>
                           </td>
@@ -834,7 +836,7 @@ export function OrganizationAdminPage({
                     {serviceTokens.map((token) => (
                       <tr role="row" key={token.id} className="transition-colors">
                         <td role="cell" data-label="Name" className="px-4 py-3 font-medium text-fg">
-                          <div className="flex flex-col">
+                          <div className="flex flex-col md:min-w-36">
                             <span>{token.name}</span>
                             <span className="font-mono text-2xs text-fg-muted">{token.id}</span>
                             {serviceTokensNeedProof && token.fresh_mfa_at_issue !== true ? (
@@ -843,12 +845,14 @@ export function OrganizationAdminPage({
                           </div>
                         </td>
                         <td role="cell" data-label="Project" className="px-4 py-3 text-fg">
-                          {token.project_id
-                            ? projectName(token.project_id)
-                            : (projectNames(token.projects) ?? 'All projects')}
+                          <span className="wrap-normal">
+                            {token.project_id
+                              ? projectName(token.project_id)
+                              : (projectNames(token.projects) ?? 'All projects')}
+                          </span>
                         </td>
                         <td role="cell" data-label="Role" className="px-4 py-3">
-                          <span className="inline-flex rounded border border-border px-2 py-0.5 text-xs capitalize text-fg">
+                          <span className="inline-flex rounded border border-border px-2 py-0.5 text-xs whitespace-nowrap capitalize text-fg">
                             {token.role ?? 'default'}
                           </span>
                         </td>

@@ -325,6 +325,15 @@ it('self_hosted_with_env_vault_credential_fails_clearly', async () => {
   expect(sessionCreates(cloud.fake)).toHaveLength(1);
 });
 
+it('cloud_sandbox_with_aws_keys_fails_clearly', async () => {
+  const { fake, ledger, ctx, deps } = await setup([{ end: 'end_turn' }], { unsignedAwsCredentials: ['cred_aws'] });
+  const outcome = await runSession(deps, ctx);
+  expect(outcome).toMatchObject({ status: 'failed' });
+  expect(outcome.summary).toMatch(/^anthropic\.aws_keys_unsupported_cloud: .*self-hosted/);
+  expect(sessionCreates(fake)).toEqual([]);
+  expect(ledger.reserved).toEqual([]);
+});
+
 const refusedBeforeSession = async (opts: StepOptions, configure?: (fake: FakeManagedAgents) => void) => {
   const { fake, ledger, ctx, deps } = await setup([SUBMIT([]), { end: 'end_turn' }], { mcpVaultServers: [], ...opts }, configure);
   const outcome = await runSession(deps, ctx);
