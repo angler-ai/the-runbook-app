@@ -18,4 +18,4 @@ export type ConversationList = Schemas['AssistantConversations'];
 export type Turn = Schemas['AssistantInput'] | { actionId: string; decision: Decision };
 export type CostEvent = Extract<Schemas['AssistantEvent'], { event: 'cost' }>['data'];
 export type EndReason = Schemas['AssistantReason'];
-export type AssistantCost = Pick<Schemas['AnalyticsPeriod'], 'assistant_usd'>;
+export type AssistantCost = Pick<Schemas['AnalyticsPeriod'], 'assistant_usd' | 'summaries_usd'>;

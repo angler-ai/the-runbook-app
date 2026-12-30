@@ -758,6 +758,12 @@ fn error_outcome(tool: &str, a: &Args<'_>, e: &BackendError, key: Option<String>
             "retry",
             "Network error: retry the same call with the same idempotency_key.".into(),
         ),
+        BackendError::Problem { status, .. }
+            if tool == "summarize" && let Some(hint) = ops::summary_hint(code) =>
+        (
+            if *status == 429 || *status >= 500 { "wait" } else { "request_human" },
+            hint.into(),
+        ),
         BackendError::Problem { status: 403, code, .. }
             if code == "auth.forbidden" && matches!(tool, "get_step" | "get_skill_file") =>
         (

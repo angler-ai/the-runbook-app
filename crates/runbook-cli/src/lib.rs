@@ -28,6 +28,7 @@ pub mod server;
 pub mod session;
 pub mod skill;
 pub mod sse;
+pub mod summary;
 pub mod sync;
 pub mod tokens;
 pub mod triggers;

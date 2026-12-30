@@ -165,7 +165,7 @@ fn table_start(line: &str, next: Option<&str>) -> bool {
 
 // Fallback sections have a smaller text budget. Keep table rows together
 // and repeat the header without changing the number of chat.postMessage calls.
-fn fallback_sections(text: &str, url: &str) -> Vec<String> {
+fn fallback_sections(text: &str, url: &str, limit: usize) -> Vec<String> {
     let mut result = Vec::new();
     let mut prose = String::new();
     let mut lines = text.lines().peekable();
@@ -187,8 +187,13 @@ fn fallback_sections(text: &str, url: &str) -> Vec<String> {
         while let Some(row) = lines.next_if(|r| r.contains('|')) {
             let size = row.chars().count() + 1;
             if chars + size > 2997 {
-                if chunk.len() == header.len() || result.len() >= 48 {
+                if chunk.len() == header.len() {
                     return vec![format!("<{url}|Open run>")];
+                }
+                // A very wide header can leave room for only one row.
+                // Keep the table without repeating it past the block limit.
+                if result.len() + 1 >= limit {
+                    return sections(text, url, limit);
                 }
                 result.push(format!("{chunk}```"));
                 chunk.clone_from(&header);
@@ -201,16 +206,33 @@ fn fallback_sections(text: &str, url: &str) -> Vec<String> {
             chunk.push('\n');
             chars += size;
         }
-        if chars > 2997 || result.len() >= 49 {
+        if chars > 2997 {
             return vec![format!("<{url}|Open run>")];
         }
         result.push(format!("{chunk}```"));
     }
     result.extend(sections(&prose, url, 49));
-    if result.len() > 49 {
-        return vec![format!("<{url}|Open run>")];
+    if result.len() <= limit {
+        return result;
     }
-    result
+    // Many small tables can exhaust the block budget long before the
+    // character limit. Pack complete sections together without moving text
+    // to another message (part IDs must stay stable across format retries).
+    let mut packed: Vec<String> = Vec::new();
+    for section in result {
+        if let Some(last) = packed.last_mut()
+            && last.chars().count() + 1 + section.chars().count() <= 3000
+        {
+            last.push('\n');
+            last.push_str(&section);
+        } else {
+            packed.push(section);
+        }
+    }
+    if packed.len() > limit {
+        return sections(text, url, limit);
+    }
+    packed
 }
 
 #[derive(Default)]
@@ -239,9 +261,9 @@ impl Page {
             self.message.text.push_str(s);
         }
     }
-    fn finish(mut self, url: &str) -> Message {
+    fn finish(mut self, url: &str, tagged: bool) -> Message {
         self.flush();
-        self.message.sections = fallback_sections(&self.fallback, url);
+        self.message.sections = fallback_sections(&self.fallback, url, 49 - usize::from(tagged));
         // Follow-ups read top-level text. Include the whole page and chart
         // tables within chat.postMessage's 40,000-character limit.
         self.message.text = self.message.text.trim().chars().take(40000).collect();
@@ -253,6 +275,7 @@ impl Page {
 }
 
 struct Pages<'a> {
+    tagged: bool,
     url: &'a str,
     done: Vec<Message>,
     page: Page,
@@ -290,8 +313,9 @@ impl Pages<'_> {
                 .append(&format!("\n[Open run]({})", self.url), true);
             return false;
         }
-        self.done
-            .push(std::mem::take(&mut self.page).finish(self.url));
+        self.done.push(
+            std::mem::take(&mut self.page).finish(self.url, self.tagged && self.done.is_empty()),
+        );
         true
     }
     // A table header and a code fence are repeated only on continuation pages.
@@ -388,7 +412,14 @@ fn fence(line: &str) -> Option<&'static str> {
 }
 
 pub fn rich_messages(markdown: &str, url: &str, redact: bool) -> Vec<Message> {
+    reply_messages(markdown, url, redact, false)
+}
+
+/// Reserve a section on the first message for server-supplied sender tags.
+/// Each message also has room for a final feedback row.
+pub fn reply_messages(markdown: &str, url: &str, redact: bool, tagged: bool) -> Vec<Message> {
     let mut pages = Pages {
+        tagged,
         url,
         done: vec![],
         page: Page::default(),
@@ -443,7 +474,7 @@ pub fn rich_messages(markdown: &str, url: &str, redact: bool) -> Vec<Message> {
             }
         }
     }
-    let last = pages.page.finish(url);
+    let last = pages.page.finish(url, tagged && pages.done.is_empty());
     if !last.blocks.is_empty() {
         pages.done.push(last);
     }

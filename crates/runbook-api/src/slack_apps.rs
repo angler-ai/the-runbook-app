@@ -208,12 +208,18 @@ async fn dispatch(b: &impl Backends, r: &Request) -> Result<Response, Failure> {
                 return Err(INVALID);
             }
             let id = generate()?;
-            let manifest = manifest_for(&id, &input.name, input.follow_ups, &b.origin());
+            // Slack checks request URLs immediately. It has not issued the
+            // signing secret yet, so configure callbacks only after saving.
+            let mut manifest = manifest_for(&id, &input.name, input.follow_ups, &b.origin());
+            manifest.as_object_mut().unwrap().remove("settings");
             reply(200, json!(SlackManifestPreview { id, manifest }))
         }
         ("GET", ITEM, Some(app)) => reply(200, json!(app)),
         ("GET", MANIFEST, Some(app)) => reply(200, slack_manifest(app, &b.origin())),
         ("POST", TEST, Some(app)) => {
+            if app.bot_user_id.is_empty() {
+                return Err((422, "slack_app.credentials_required"));
+            }
             let secrets = store.sealed_secrets(&app.id).await.map_err(store_error)?;
             let token = host
                 .sealer()
@@ -281,7 +287,7 @@ async fn dispatch(b: &impl Backends, r: &Request) -> Result<Response, Failure> {
             let sealer = host.sealer().ok_or(SEAL)?;
             let token = input.bot_token.filter(|v| !v.is_empty());
             let signing = input.signing_secret.filter(|v| !v.is_empty());
-            if old.is_none() && (token.is_none() || signing.is_none()) {
+            if old.is_none() && signing.is_none() {
                 return Err((422, "slack_app.credentials_required"));
             }
             if signing
@@ -294,6 +300,7 @@ async fn dispatch(b: &impl Backends, r: &Request) -> Result<Response, Failure> {
                 let bot = verify(b, &token, &input.api_app_id).await?;
                 if old
                     .as_ref()
+                    .filter(|a| !a.bot_user_id.is_empty())
                     .is_some_and(|a| a.team_id != bot.team || a.bot_user_id != bot.user)
                 {
                     return Err((422, "slack_app.identity_mismatch"));
@@ -303,9 +310,10 @@ async fn dispatch(b: &impl Backends, r: &Request) -> Result<Response, Failure> {
                     bot.user,
                     Some(sealer.seal(&token_context(&id), &token).map_err(|_| SEAL)?),
                 )
-            } else {
-                let app = old.as_ref().ok_or(INVALID)?;
+            } else if let Some(app) = &old {
                 (app.team_id.clone(), app.bot_user_id.clone(), None)
+            } else {
+                (String::new(), String::new(), None)
             };
             let sealed_signing = signing
                 .map(|s| sealer.seal(&signing_context(&id), &s))
@@ -318,11 +326,13 @@ async fn dispatch(b: &impl Backends, r: &Request) -> Result<Response, Failure> {
                 name: input.name,
                 team_id,
                 api_app_id: input.api_app_id,
+                // An uninstalled app has no verified identity. Keep it
+                // disabled for publication and starts, including on older hosts.
+                disabled: input.disabled || bot_user_id.is_empty(),
                 bot_user_id,
                 projects: input.projects,
                 redact_contacts: input.redact_contacts.unwrap_or(true),
                 follow_ups: input.follow_ups,
-                disabled: input.disabled,
                 last_event_at_ms: None,
                 last_error: None,
             };

@@ -96,7 +96,17 @@ pub(super) async fn save(
     for role in ["pending", "value"] {
         c.execute(&format!("DELETE FROM runbook.run_metric WHERE role='{role}' AND org_id=$1 AND execution_id=$2"),&[&org,&id]).await.map_err(db)?;
     }
-    if !metrics.is_empty() {
+    // A refresh may have read the event stream before silent cleanup and
+    // waited for its analytics_run lock. Never republish the deleted outputs.
+    if !metrics.is_empty()
+        && c.query_opt(
+            "SELECT 1 FROM runbook.tombstone WHERE execution_id=$1 AND body::jsonb->>'reason'=$2",
+            &[&id, &crate::slack_replies::SILENT_REASON],
+        )
+        .await
+        .map_err(db)?
+        .is_none()
+    {
         c.execute("INSERT INTO runbook.run_metric(role,org_id,project_id,runbook_id,execution_id,version,status,series,step_id,step_run_id,output,kind,unit,at_ms,value)
  SELECT 'value',$1,$2,$3,$4,$5,$6,series,step_id,step_run_id,output,kind,unit,at_ms,value
  FROM jsonb_populate_recordset(NULL::runbook.run_metric,$7::text::jsonb)",

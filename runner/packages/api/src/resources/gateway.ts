@@ -127,6 +127,11 @@ function checkConnectionSupport(body: unknown, config: AgentConfig) {
 }
 
 export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifier, 'verifyCapability'>, orgId = ''): Route[] {
+  async function markWriteRisk(step: string) {
+    const { rows: [row] } = await pool.query('SELECT mark_step_write_risk($1) AS allowed', [step]);
+    if (!row.allowed) denied();
+  }
+
   async function capabilityClaims(body: unknown) {
     const capability = (body as { capability?: unknown } | null)?.capability;
     if (typeof capability !== 'string') denied();
@@ -366,6 +371,8 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
     async handle({ body }) {
       const claims = await capabilityClaims(body);
       const context = gatewayClaim(claims);
+      // Older gateways do not report requests without a managed route.
+      if ((body as { tracks_writes?: unknown }).tracks_writes !== true) await markWriteRisk(claims.sub);
       const { rows: [policy] } = await pool.query<{ default_egress: NonNullable<AgentConfig['egress']>; function_limits: unknown }>(
         'SELECT default_egress, function_limits FROM policy',
       );
@@ -434,6 +441,10 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
       const input = body as { action?: unknown; credential_id?: unknown; detail?: unknown } | null;
       const detail = input?.detail as Record<string, unknown> | undefined;
       const host = typeof detail?.host === 'string' && /^[a-z0-9.-]{1,253}$/.test(detail.host);
+      if (input?.action === 'credential.write_risk') {
+        await markWriteRisk((await capabilityClaims(body)).sub);
+        return { status: 204 };
+      }
       if (input?.action === 'access.blocked') {
         const { claims,config } = await pinned(body);
         // Accept only a configured destination, never a worker's URL, path,
@@ -458,6 +469,7 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
         throw new HttpError(400, 'egress.invalid_audit', 'invalid egress audit record');
       }
       const claims = await capabilityClaims(body);
+      if (input.action === 'credential.request_admitted' && detail?.effect !== 'read') await markWriteRisk(claims.sub);
       if (input.action === 'runner.secret_in_response') {
         await securityEvent(pool, claims, input.action, input.credential_id);
         return { status: 204 };
@@ -511,6 +523,11 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
           ...(row.credential_type === 'mcp-oauth' && { oauth: true }), tools }] : [];
       });
       const requested = (body as { requested?:unknown }).requested;
+      // The gateway requests this snapshot immediately before calling the tool.
+      if (typeof requested === 'string' && !servers.some(server =>
+          server.tools.some(entry => server.id+'__'+entry.tool.name === requested && entry.label === 'read'))) {
+        await markWriteRisk(claims.sub);
+      }
       if (typeof requested === 'string' && !servers.some(server =>
           server.tools.some(entry => server.id+'__'+entry.tool.name === requested))) {
         const tool = config.mcp?.find(entry => entry.server_id+'__'+entry.tool === requested);
@@ -554,11 +571,13 @@ export function gatewayResources(pool: pg.Pool, verifier: Pick<CapabilityVerifie
         throw new HttpError(400, 'mcp.invalid_record', 'invalid tool call record');
       }
       const claims = await verifier.verifyCapability(row.capability);
+      if (row.read_only !== true) await markWriteRisk(claims.sub);
       await pool.query(
-        `INSERT INTO tool_calls(step_run_id, group_id, runner_id, project_id, agent_id, server_id, tool,
-           args_redacted, args_bytes, result_bytes, duration_ms, error) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+        `WITH recorded AS (INSERT INTO tool_calls(step_run_id, group_id, runner_id, project_id, agent_id, server_id, tool,
+           args_redacted, args_bytes, result_bytes, duration_ms, error) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id)
+         INSERT INTO read_tool_calls SELECT id FROM recorded WHERE $13`,
         [claims.sub, claims.group_id, claims.runner_id, claims.project_id, claims.agent_id,
-          row.server_id, row.tool, JSON.stringify(row.args_redacted), row.args_bytes, row.result_bytes, row.duration_ms, row.error ?? null],
+          row.server_id, row.tool, JSON.stringify(row.args_redacted), row.args_bytes, row.result_bytes, row.duration_ms, row.error ?? null, row.read_only === true],
       );
       return { status: 204 };
     },

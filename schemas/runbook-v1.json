@@ -83,6 +83,7 @@
                   "channels": { "oneOf": [{ "const": "any" }, { "type": "array", "minItems": 1, "maxItems": 256, "items": { "type": "string", "pattern": "^[A-Z0-9]{1,64}$" } }] },
                   "user_groups": { "type": "array", "maxItems": 256, "items": { "type": "string", "pattern": "^[A-Z0-9]{1,64}$" } },
                   "follow_ups": { "type": "boolean" },
+                  "mention_sender": { "type": "boolean" },
                   "inputs": { "$ref": "#/$defs/dataMap" },
                   "reply": { "type": "string" },
                   "working": { "type": "string" }

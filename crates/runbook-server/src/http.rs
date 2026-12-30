@@ -44,6 +44,7 @@ pub struct Client {
     tx: mpsc::Sender<Call>,
     runner_calls: mpsc::Sender<Call>,
     runner_proxy: mpsc::Sender<Call>,
+    summaries: mpsc::Sender<Call>,
     streams: mpsc::Sender<crate::event_stream::StreamCall>,
     max_request_bytes: usize,
     pub(crate) json_body_bytes: usize,
@@ -175,6 +176,8 @@ impl Worker {
         let (tx, mut rx) = mpsc::channel::<Call>(limits.queue_depth.max(1));
         let (runner_calls, runner_rx) = mpsc::channel::<Call>(limits.queue_depth.max(1));
         let (runner_proxy, proxy_rx) = mpsc::channel::<Call>(limits.queue_depth.max(1));
+        // A new summary waits on the model for most of its time.
+        let (summaries, summary_rx) = mpsc::channel::<Call>(limits.queue_depth.max(1));
         // A runner operation can hold an execution lock while doing a
         // second checkout. Keep room for that checkout and ordinary traffic.
         let runner_concurrency = config.database.pool_size().saturating_sub(2).clamp(1, 2);
@@ -283,6 +286,7 @@ impl Worker {
                             });
                             tokio::task::spawn_local(serve_runner_calls(runner_rx, router.clone(), runner_concurrency));
                             tokio::task::spawn_local(serve_runner_calls(proxy_rx, router.clone(), 2));
+                            tokio::task::spawn_local(serve_runner_calls(summary_rx, router.clone(), 8));
                             tokio::task::spawn_local(async move {
                                 let mut last = None;
                                 let mut logged_at = tokio::time::Instant::now();
@@ -423,6 +427,7 @@ impl Worker {
                 tx,
                 runner_calls,
                 runner_proxy,
+                summaries,
                 streams,
                 max_request_bytes,
                 json_body_bytes: limits.json_body_bytes.min(max_request_bytes),
@@ -644,6 +649,8 @@ async fn dispatch(State(client): State<Client>, request: Request<Body>) -> Respo
         client
             .request_timeout
             .min(std::time::Duration::from_millis(2500))
+    } else if new_summary(method.as_str(), &path) {
+        client.request_timeout.max(Duration::from_secs(45))
     } else {
         client.request_timeout
     };
@@ -827,6 +834,11 @@ async fn process(
             &client.runner_proxy,
             ApiResponse::error(429, "runner.busy", id),
         )
+    } else if new_summary(&request.method, path) {
+        (
+            &client.summaries,
+            ApiResponse::error(429, "summaries.busy", id),
+        )
     } else {
         (&client.tx, ApiResponse::error(503, "server.busy", id))
     };
@@ -847,6 +859,12 @@ async fn process(
     receive
         .await
         .unwrap_or_else(|_| ApiResponse::error(503, "server.unavailable", id))
+}
+/// A request that may wait for the model to write a summary.
+fn new_summary(method: &str, path: &str) -> bool {
+    method == "POST"
+        && runbook_api::directory::match_path(runbook_model::assistant_api::SUMMARIES, path)
+            .is_some()
 }
 /// Optional runner traffic has its own bounded queues and concurrency.
 async fn serve_runner_calls(

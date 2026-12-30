@@ -208,7 +208,13 @@ impl Job {
                     }
                     _ => "The turn could not finish. Check the full page before retrying a change.",
                 };
-                let _ = emit(tx, "error", json!({"code":e.1,"message":msg})).await;
+                let mut event = json!({"code":e.1,"message":msg});
+                if e.1 == "assistant.budget_reached"
+                    && let Some(budget) = partial.budget
+                {
+                    event["budget"] = json!(budget);
+                }
+                let _ = emit(tx, "error", event).await;
                 "error"
             }
         };
@@ -519,10 +525,8 @@ impl Job {
                 emit(tx,"text",json!({"delta":"This request is too long for the model. Ask for a smaller step."})).await?;
                 return Ok("limit");
             }
-            if [cfg.org_day_usd, cfg.org_month_usd, cfg.user_day_usd]
-                .into_iter()
-                .any(|v| v < 0.000001)
-            {
+            if let Some(limit) = runner::closed_limit(cfg) {
+                partial.budget = Some(limit.into());
                 return Err(Error(429, "assistant.budget_reached"));
             }
             self.store
@@ -531,6 +535,7 @@ impl Job {
                     &cfg.runner_id,
                     &cfg.runner_group_id,
                     state.context["project_id"].as_str().unwrap_or(""),
+                    "assistant",
                 )
                 .await?;
             calls += 1;
@@ -547,7 +552,7 @@ impl Job {
                 Ok(response) => {
                     runner::read(
                         response,
-                        tx,
+                        Some(tx),
                         &self.store,
                         &call,
                         bytes,

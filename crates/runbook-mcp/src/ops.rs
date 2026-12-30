@@ -188,6 +188,34 @@ pub async fn get_runbook<B: AsyncBackend + ?Sized>(
     Ok(view)
 }
 
+/// Ask for a page summary. Asking twice is safe, so it carries no key.
+pub fn summarize_call(org: &str, subject: Value, refresh: bool) -> HttpCall {
+    let mut call = HttpCall::get(format!("/v1/orgs/{org}/summaries"));
+    call.method = "POST";
+    call.body = Some(json!({"subject": subject, "refresh": refresh}));
+    call
+}
+
+/// What a refused summary means and what to do.
+pub fn summary_hint(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "summaries.disabled" => {
+            "Summaries are off. An organization admin can turn them on in the assistant settings."
+        }
+        "summaries.busy" => "Too many summaries are being written. Try again shortly.",
+        "assistant.budget_reached" => {
+            "The spending limit for the assistant and summaries is reached. An organization admin can change it."
+        }
+        "assistant.profile_unavailable" => {
+            "The model profile for summaries is unavailable. Ask an organization admin to check the assistant settings."
+        }
+        "assistant.model_failed" | "assistant.model_unavailable" | "assistant.length" => {
+            "The model could not write a summary. Try again later."
+        }
+        _ => return None,
+    })
+}
+
 /// One stored version with its source (`VersionSourceView`); `selector` is
 /// a version number, an `rbv_` ID or `latest`.
 pub async fn get_version<B: AsyncBackend + ?Sized>(

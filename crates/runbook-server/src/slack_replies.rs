@@ -6,7 +6,7 @@ use runbook_core::{
     ExecutionStore, StoreError,
     slack::{DecisionButton, SlackTransport},
     slack_apps::*,
-    slack_format::{Message, rich_messages, slack_messages},
+    slack_format::{Message, reply_messages, slack_messages},
     start::StartStore,
     webhooks::SecretSealer,
 };
@@ -106,6 +106,29 @@ fn rejected_format(error: &str) -> bool {
                 | "slack_team_not_found"
                 | "slack_two_factor_setup_required"
         )
+}
+
+fn sender_tags(senders: &[String]) -> String {
+    let mut distinct = Vec::new();
+    for id in senders {
+        if id.starts_with(['U', 'W'])
+            && (2..=64).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            && !distinct.contains(&id)
+        {
+            distinct.push(id);
+            if distinct.len() == 5 {
+                break;
+            }
+        }
+    }
+    distinct
+        .into_iter()
+        .map(|id| format!("<@{id}>"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 struct Delivery<'a, T> {
@@ -224,7 +247,7 @@ impl<T: SlackTransport> Delivery<'_, T> {
         Ok(())
     }
 
-    async fn seen(&self, j: &Reply, id: &str) -> Result<bool, Failure> {
+    async fn seen(&self, j: &Reply, id: &str) -> Result<Option<Value>, Failure> {
         let mut cursor = String::new();
         for _ in 0..1000 {
             let mut args = vec![
@@ -242,13 +265,13 @@ impl<T: SlackTransport> Delivery<'_, T> {
                 .await
                 .map_err(|e| classify(&e))?;
             let messages = page["messages"].as_array().ok_or(Failure::Retry(0))?;
-            if messages.iter().any(|m| {
+            if let Some(found) = messages.iter().find(|m| {
                 m["client_msg_id"] == id
                     || m["blocks"][0]["block_id"] == id
                     || (m["metadata"]["event_type"] == "runbook_reply"
                         && m["metadata"]["event_payload"]["id"] == id)
             }) {
-                return Ok(true);
+                return Ok(Some(found.clone()));
             }
             cursor = page["response_metadata"]["next_cursor"]
                 .as_str()
@@ -258,7 +281,7 @@ impl<T: SlackTransport> Delivery<'_, T> {
                 return if page["has_more"] == true {
                     Err(Failure::Retry(0))
                 } else {
-                    Ok(false)
+                    Ok(None)
                 };
             }
         }
@@ -271,7 +294,8 @@ impl<T: SlackTransport> Delivery<'_, T> {
         part: &Message,
         buttons: Vec<Value>,
         url: Option<&str>,
-    ) -> Result<(), Failure> {
+        tags: &str,
+    ) -> Result<Option<String>, Failure> {
         let id = client_id(&j.app, &key);
         let replay = j.uncertain && j.progress.pending.as_ref().is_none_or(|k| k == &key);
         if !replay {
@@ -281,23 +305,48 @@ impl<T: SlackTransport> Delivery<'_, T> {
         j.uncertain = true;
         j.progress.pending = Some(key);
         self.store.save_reply(j, false).await?;
-        if !replay || !self.seen(j, &id).await? {
-            let mut body = json!({"channel":j.channel,"thread_ts":j.thread,"client_msg_id":id,"text":part.text,
+        let seen = if replay {
+            self.seen(j, &id).await?
+        } else {
+            None
+        };
+        let posted = if let Some(found) = seen {
+            found
+        } else {
+            // Agent text was escaped before splitting. Keep trusted tags in
+            // their own mrkdwn section so leading charts and tables survive.
+            let prefix = if tags.is_empty() {
+                String::new()
+            } else {
+                format!("{tags}\n")
+            };
+            let with_tags = |text: &str| {
+                prefix
+                    .chars()
+                    .chain(text.chars())
+                    .take(40_000)
+                    .collect::<String>()
+            };
+            let text = with_tags(&part.text);
+            let mut body = json!({"channel":j.channel,"thread_ts":j.thread,"client_msg_id":id,"text":text,
                 "metadata":{"event_type":"runbook_reply","event_payload":{"id":id}},
                 "parse":"none","link_names":false,"unfurl_links":false,"unfurl_media":false});
             loop {
                 if j.progress.plain {
                     body.as_object_mut().unwrap().remove("blocks");
-                    body["text"] = json!(
-                        url.map_or_else(|| part.text.clone(), |url| format!("Open run {url}"))
-                    );
-                    body["mrkdwn"] = json!(false);
+                    if let Some(url) = url {
+                        body["text"] = json!(with_tags(&format!("Open run {url}")));
+                    }
+                    body["mrkdwn"] = json!(!tags.is_empty());
                 } else {
                     let mut blocks = if j.progress.sections || part.blocks.is_empty() {
                         part.sections.iter().map(|text|json!({"type":"section","expand":true,"text":{"type":"mrkdwn","verbatim":true,"text":text}})).collect()
                     } else {
                         part.blocks.clone()
                     };
+                    if !tags.is_empty() {
+                        blocks.insert(0,json!({"type":"section","text":{"type":"mrkdwn","verbatim":true,"text":tags}}));
+                    }
                     if let Some(first) = blocks.first_mut().filter(|b| b["type"] == "section") {
                         first["block_id"] = json!(id);
                     }
@@ -312,7 +361,7 @@ impl<T: SlackTransport> Delivery<'_, T> {
                     .slack_api(self.token, "chat.postMessage", &[], Some(&body))
                     .await
                 {
-                    Ok(_) => break,
+                    Ok(posted) => break posted,
                     Err(e) if !j.progress.plain && rejected_format(&e) => {
                         // Checkpoint the fallback before sending. A retry after
                         // an uncertain result must reconcile the same part ID.
@@ -343,13 +392,13 @@ impl<T: SlackTransport> Delivery<'_, T> {
                     Err(e) => return Err(classify(&e)),
                 }
             }
-        }
+        };
         j.progress.plain = false;
         j.progress.sections = false;
         j.progress.pending = None;
         j.uncertain = false;
         j.progress.attempts = 0;
-        Ok(())
+        Ok(posted["ts"].as_str().map(str::to_owned))
     }
     async fn process(
         &self,
@@ -384,7 +433,7 @@ impl<T: SlackTransport> Delivery<'_, T> {
                 if let Some(link) = &url {
                     text.push_str(&format!(" <{link}|Open run>"));
                 }
-                self.post(j, key, &Message::legacy(text), vec![], url.as_deref())
+                self.post(j, key, &Message::legacy(text), vec![], url.as_deref(), "")
                     .await?;
                 j.progress.wait_notified = true;
                 self.store.save_reply(j, false).await?;
@@ -535,6 +584,7 @@ impl<T: SlackTransport> Delivery<'_, T> {
                     &Message::legacy(format!("Approval needed. <{url}|Open run>")),
                     buttons,
                     Some(&url),
+                    "",
                 )
                 .await?;
                 j.progress.approvals.push(sr);
@@ -547,10 +597,21 @@ impl<T: SlackTransport> Delivery<'_, T> {
         if j.progress.visible && j.now - j.progress.refreshed >= REFRESH_MS {
             self.status(j, "processing").await?;
         }
+        let mut silent = false;
         let answer = if state.status == Status::Succeeded {
-            runbook_engine::slack_reply(trigger, &state.outputs)
-                .ok()
-                .flatten()
+            let rendered = runbook_engine::slack_reply(trigger, &state.outputs);
+            silent = matches!(rendered, Ok(None))
+                && !j.explicit
+                && j.part == 0
+                && !j.uncertain
+                && !j.progress.visible
+                && !j.progress.delivered
+                && j.progress.pending.is_none()
+                && j.progress.approvals.is_empty()
+                && !j.progress.limit_notified
+                && !j.progress.wait_notified
+                && !run.events.iter().any(|entry| did_work(entry, &state));
+            rendered.ok().flatten()
         } else {
             None
         };
@@ -559,6 +620,7 @@ impl<T: SlackTransport> Delivery<'_, T> {
             answer.or_else(|| failure_text(state.status, j.explicit, j.progress.visible, &url))
         else {
             self.status(j, "active").await?;
+            j.silent = silent;
             j.done = true;
             return Ok(());
         };
@@ -569,8 +631,13 @@ impl<T: SlackTransport> Delivery<'_, T> {
             .rich
             .get_or_insert(j.part == 0 && j.progress.redaction.is_none() && !j.uncertain);
         let redact = *j.progress.redaction.get_or_insert(a.redact_contacts);
+        let tags = if trigger.mention_sender && (state.status == Status::Succeeded || j.explicit) {
+            sender_tags(&j.channel_senders)
+        } else {
+            String::new()
+        };
         let mut parts = if rich {
-            rich_messages(&text, &url, redact)
+            reply_messages(&text, &url, redact, !tags.is_empty())
         } else {
             slack_messages(&text, &url, redact)
                 .into_iter()
@@ -593,8 +660,19 @@ impl<T: SlackTransport> Delivery<'_, T> {
             } else {
                 vec![]
             };
-            self.post(j, format!("{id}/answer/{i}"), part, buttons, Some(&url))
+            let ts = self
+                .post(
+                    j,
+                    format!("{id}/answer/{i}"),
+                    part,
+                    buttons,
+                    Some(&url),
+                    if i == 0 { &tags } else { "" },
+                )
                 .await?;
+            if i == 0 {
+                j.progress.first_ts = ts;
+            }
             j.part += 1;
             j.progress.delivered = i + 1 == parts.len();
             self.store.save_reply(j, false).await?;
@@ -617,6 +695,39 @@ fn waiting_notice(reason: Option<&str>, detail: Option<&str>) -> Option<&'static
         },
     )
 }
+
+// Inspect the entire history, including previous attempts and decisions
+// that were never announced in Slack. A credential grant alone is routine.
+fn did_work(entry: &runbook_engine::EventEnvelope, state: &runbook_engine::ExecutionState) -> bool {
+    use runbook_engine::Event;
+    use runbook_spec::ir::{Actor, NodeKind};
+    matches!(entry.actor, runbook_model::ActorRef::Human { .. })
+        || match &entry.event {
+            Event::ApprovalRequested { .. }
+            | Event::ApprovalDecided { .. }
+            | Event::ApprovalVoted { .. }
+            | Event::ApprovalAgentAbstained { .. }
+            | Event::StepHandedOff { .. }
+            | Event::MemoryProposed { .. }
+            | Event::DecisionApplied { .. }
+            | Event::DecisionLeaseClaimed { .. }
+            | Event::CallStarted { .. }
+            | Event::FunctionSendStarted { .. }
+            | Event::FunctionSendConfirmed { .. }
+            | Event::FunctionOutcomeUnknown { .. }
+            | Event::FunctionReceiptResolved { .. }
+            | Event::MemorySaved { .. }
+            | Event::MemoryEdited { .. }
+            | Event::StepTakenOver { .. } => true,
+            Event::StepReady { step_id, .. } => match state.node(step_id).map(|node| &node.kind) {
+                Some(NodeKind::Task(task)) => task.function.is_none() && task.actor == Actor::Human,
+                Some(NodeKind::Approval(_)) | None => true,
+                _ => false,
+            },
+            _ => false,
+        }
+}
+
 fn failure_text(status: Status, explicit: bool, visible: bool, url: &str) -> Option<String> {
     if !explicit && (!visible || status == Status::Succeeded) {
         return None;
@@ -651,6 +762,28 @@ fn client_id(app: &str, key: &str) -> String {
         &s[20..]
     )
 }
+// The live worker hands off only after releasing the delivery lease. A
+// slow or failed permalink lookup cannot hold up this thread or other jobs.
+pub(crate) struct Receipt {
+    scope: runbook_core::catalog::TenantScope,
+    execution: runbook_model::ExecutionId,
+    channel: String,
+    ts: Option<String>,
+    token: String,
+}
+impl Receipt {
+    pub(crate) async fn record(self, b: &PostgresBackends, http: &impl SlackTransport) {
+        let url = match self.ts {
+            Some(ts) => crate::slack_http::permalink(http, &self.token, &self.channel, &ts).await,
+            None => None,
+        };
+        let store = b.execution(self.scope.clone());
+        crate::slack_http::Permalink::Reply
+            .save(&store, &self.execution, url)
+            .await;
+    }
+}
+
 impl Drainer {
     pub async fn slack_reply_pass(&mut self) -> Result<SlackStats, Error> {
         Box::pin(self.slack_reply_pass_with(&crate::slack_http::SlackHttp)).await
@@ -690,11 +823,11 @@ impl Drainer {
                 .token
                 .take()
                 .and_then(|sealed| sealer.open(&token_context(&j.app), &sealed).ok());
-            let error = if let Some(token) = token {
+            let error = if let Some(token) = token.as_deref() {
                 let delivery = Delivery {
                     store: &store,
                     http,
-                    token: &token,
+                    token,
                 };
                 // A waiting notice must never exhaust the eventual answer's
                 // retry budget if the earlier run finishes during an outage.
@@ -778,6 +911,25 @@ impl Drainer {
                 stats.delivered += 1;
             }
             queue.save_reply(&mut j, true).await.map_err(|_| STORAGE)?;
+            if j.done
+                && j.progress.delivered
+                && let (Some(execution), Some(token)) = (j.execution, token)
+            {
+                let receipt = Receipt {
+                    scope: j.scope,
+                    execution,
+                    channel: j.channel,
+                    ts: j.progress.first_ts,
+                    token,
+                };
+                if let Some(tx) = &self.slack_receipts {
+                    if tx.try_send(receipt).is_err() {
+                        crate::log::warning("slack", "Slack receipt queue full");
+                    }
+                } else {
+                    Box::pin(receipt.record(&b, http)).await;
+                }
+            }
         }
         Ok(stats)
     }
@@ -786,6 +938,58 @@ impl Drainer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_silent_response_does_not_erase_human_steps_child_runs_or_writes() {
+        use runbook_engine::{Event, EventEnvelope, ExecutionState};
+        use runbook_spec::{compile, parse};
+        let spec = parse("apiVersion: therunbook.app/v1\nkind: Runbook\nmetadata: {id: work, title: Work}\nspec: {steps: [{id: review, title: Review, actor: human}]}").unwrap();
+        let state = ExecutionState::new(
+            "exe_00000000000000000000000001".parse().unwrap(),
+            std::rc::Rc::new(compile(&spec, &Default::default()).unwrap()),
+        );
+        let step_run_id: runbook_model::StepRunId =
+            "sr_00000000000000000000000001".parse().unwrap();
+        for event in [
+            Event::StepReady {
+                step_id: "review".into(),
+                step_run_id: step_run_id.clone(),
+                reads: vec![],
+            },
+            Event::CallStarted {
+                step_run_id: step_run_id.clone(),
+                child_execution_id: "exe_00000000000000000000000002".parse().unwrap(),
+            },
+            Event::FunctionSendStarted { step_run_id },
+        ] {
+            let entry = EventEnvelope {
+                execution_id: state.id.clone(),
+                seq: 1,
+                at_ms: 0,
+                actor: runbook_model::ActorRef::System,
+                event,
+            };
+            assert!(did_work(&entry, &state));
+        }
+    }
+
+    #[test]
+    fn distinct_valid_senders_in_first_message_order() {
+        let senders = [
+            "U2",
+            "U2",
+            "S1",
+            "U> <!here",
+            "U",
+            "Uabc",
+            "W3",
+            "U4",
+            "U5",
+            "U1",
+            "U6",
+        ]
+        .map(String::from);
+        assert_eq!(sender_tags(&senders), "<@U2> <@W3> <@U4> <@U5> <@U1>");
+    }
     #[test]
     fn only_definite_format_rejections_change_formats() {
         for error in [

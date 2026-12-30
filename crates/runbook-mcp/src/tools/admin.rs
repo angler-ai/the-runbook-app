@@ -6,7 +6,7 @@
 //! Access changes use the same API permissions as the CLI. Secret issuance
 //! and private setup are handed to a person in tools/control.rs.
 use super::{
-    Args, Keys, Res, execution_id, idempotency_key, object, pattern, project, runbook, s,
+    Args, Keys, Res, SEGMENT, execution_id, idempotency_key, object, pattern, project, runbook, s,
     step_run_id, string_list, tool,
 };
 use crate::backend::{AsyncBackend, BackendError, HttpCall};
@@ -379,6 +379,44 @@ pub(super) fn definitions() -> Vec<Value> {
             true,
             json!({"kind": {"enum": ["approval", "human_task"], "description": "Only this kind"}}),
             &[],
+        ),
+        tool(
+            "summarize",
+            "Summarize a run, a runbook, Home, a project or the analytics page for the person behind this credential, from what this credential can read. Changes nothing, but a new summary spends from the assistant's budget. Returns the saved summary unless refresh is set. A model wrote the text: check the page before acting on it. Needs executions:read.",
+            true,
+            json!({
+                "subject": {
+                    "type": "object",
+                    "description": "The page: run and runbook take id, project takes project_id, analytics takes filters, home takes nothing more",
+                    "properties": {
+                        "kind": {"enum": ["run", "runbook", "home", "project", "analytics"]},
+                        "id": pattern(SEGMENT, "Execution ID (exe_…) or runbook ID (rb_…)"),
+                        "project_id": pattern(SEGMENT, "Project ID (prj_…)"),
+                        "filters": {
+                            "type": "object",
+                            "properties": {
+                                "from": s("First day, YYYY-MM-DD"),
+                                "to": s("Last day, inclusive"),
+                                "tz": s("IANA time zone (default UTC)"),
+                                "project": string_list("Project IDs"),
+                                "runbook": string_list("Runbook IDs"),
+                                "runner_group": string_list("Runner group IDs"),
+                                "agent": string_list("Agent names"),
+                                "model": string_list("Models"),
+                                "status": string_list("succeeded, failed or cancelled"),
+                                "start_kind": string_list("How runs started")
+                            },
+                            "required": ["from", "to"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "required": ["kind"],
+                    "additionalProperties": false
+                },
+                "refresh": {"type": "boolean", "description": "Always write a new summary"},
+                "org_id": pattern(SEGMENT, "Organization ID (default: the only one visible)")
+            }),
+            &["subject"],
         ),
     ]
 }
@@ -983,6 +1021,15 @@ pub(super) async fn call<B: AsyncBackend + ?Sized>(
                 None => "/v1/me/tasks".to_owned(),
             };
             listed(walk_with_query(b, &path).await?)
+        }
+        "summarize" => {
+            let org = org_id(b, a).await?;
+            let refresh = a.0["refresh"] == true;
+            done(
+                b.call(ops::summarize_call(&org, a.object("subject"), refresh))
+                    .await?
+                    .body,
+            )
         }
         _ => return Err(BackendError::Usage(format!("unknown tool {name}"))),
     })

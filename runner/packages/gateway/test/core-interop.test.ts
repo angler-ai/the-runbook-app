@@ -134,6 +134,13 @@ describe.skipIf(!hasTestDatabase || !dir)('real Core assistant client', () => {
         calls++;
         dispatch?.();
         if (calls === 2) expect(options.prompt.some((m) => m.role === 'tool')).toBe(true);
+        // The fourth call is a page summary: plain text in, no tools.
+        if (calls === 4) {
+          expect(options.tools ?? []).toEqual([]);
+          expect(options.toolChoice?.type ?? 'auto').toBe('auto');
+          expect(options.prompt.map((m) => m.role)).toEqual(['system', 'user']);
+          expect(options.maxOutputTokens).toBe(4096);
+        }
         return {
           stream: new ReadableStream({
             start(controller) {
@@ -145,7 +152,7 @@ describe.skipIf(!hasTestDatabase || !dir)('real Core assistant client', () => {
                   input: '{}',
                 });
               } else {
-                controller.enqueue({ type: 'text-delta', id: 't', delta: 'Read the project list.' });
+                controller.enqueue({ type: 'text-delta', id: 't', delta: calls === 4 ? 'Two runs need you.' : 'Read the project list.' });
               }
               controller.enqueue({
                 type: 'finish',
@@ -175,6 +182,6 @@ describe.skipIf(!hasTestDatabase || !dir)('real Core assistant client', () => {
     await h.db.admin().query(`UPDATE profiles SET sharing='{"projects":"none"}'`);
     writeFileSync(join(dir, 'disabled'), '');
     await vi.waitFor(() => expect(existsSync(join(dir, 'finish'))).toBe(true), { timeout: 30000 });
-    expect(calls).toBe(3);
+    expect(calls).toBe(4);
   }, 65000);
 });

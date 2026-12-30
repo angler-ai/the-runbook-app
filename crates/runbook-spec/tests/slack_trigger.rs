@@ -61,3 +61,35 @@ fn located_errors() {
         assert!(err[0].line > 0);
     }
 }
+
+#[test]
+fn sender_mentions_are_opt_in_and_survive_restore() {
+    let compile_source = |s: &str| compile(&parse(s).unwrap(), &Default::default());
+    use sha2::{Digest, Sha256};
+    let old = compile_source(SOURCE).unwrap();
+    // Compiled from SOURCE by release/0.8.0. A mixed deployment must
+    // restore ordinary publications with the original snapshot reader.
+    assert_eq!(
+        format!("{:x}", Sha256::digest(old.snapshot_bytes())),
+        "77b1c3fd3c2d11855518e7ad4515974e1a761f0879f214cb9769db83e1241132"
+    );
+    let with = |value: &str| {
+        SOURCE.replace(
+            "channels: any",
+            &format!("channels: any\n        mention_sender: {value}"),
+        )
+    };
+    let enabled = compile_source(&with("true")).unwrap();
+    assert_ne!(enabled.hash(), old.hash());
+    assert_eq!(compile_source(&with("false")).unwrap().hash(), old.hash());
+    assert_eq!(
+        restore(enabled.snapshot_bytes())
+            .unwrap()
+            .ir()
+            .triggers
+            .slack[0]
+            .source()["mention_sender"],
+        true
+    );
+    assert!(compile_source(&with("1")).is_err());
+}

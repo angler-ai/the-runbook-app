@@ -223,6 +223,7 @@ login over stdio (`runbook mcp serve`). See [agent permissions](/agents/controls
 | [`share_runner_credential`](#share_runner_credential) | Replace project sharing for a credential through the vault. Requires runner:admin. |
 | [`share_runner_vault`](#share_runner_vault) | Replace the projects that may use a linked vault. Requires a human org owner with runner:admin. |
 | [`start_execution`](#start_execution) | Start an execution of a runbook. version selects a published version number or an rbv_ ID (default latest published). Returns execution_id, runbook_version_id and runbook_version. Use web_url from the data block to share the run page. CLI: runbook run start &#60;runbook&#62;[@&#60;n\|rbv_id&#62;] --project &#60;p&#62; --json. |
+| [`summarize`](#summarize) | Summarize a run, a runbook, Home, a project or the analytics page for the person behind this credential, from what this credential can read. Changes nothing, but a new summary spends from the assistant's budget. Returns the saved summary unless refresh is set. A model wrote the text: check the page before acting on it. Needs executions:read. |
 | [`sync_runbooks`](#sync_runbooks) | Submit a SyncRequest including files, dry_run and prune. |
 | [`test_function`](#test_function) | Editors test unpublished code in the browser. |
 | [`test_project_slack`](#test_project_slack) | Send a Slack test notification. |
@@ -2576,6 +2577,18 @@ Start an execution of a runbook. version selects a published version number or a
 | `tags` | array of string |  | Execution tags |
 | `title` | string |  | Execution title |
 | `version` | integer \| string |  | Version number or rbv_ ID |
+
+### `summarize`
+
+Summarize a run, a runbook, Home, a project or the analytics page for the person behind this credential, from what this credential can read. Changes nothing, but a new summary spends from the assistant's budget. Returns the saved summary unless refresh is set. A model wrote the text: check the page before acting on it. Needs executions:read.
+
+Hints: read-only.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `org_id` | string |  | Organization ID (default: the only one visible) |
+| `refresh` | boolean |  | Always write a new summary |
+| `subject` | object | yes | The page: run and runbook take id, project takes project_id, analytics takes filters, home takes nothing more |
 
 ### `sync_runbooks`
 

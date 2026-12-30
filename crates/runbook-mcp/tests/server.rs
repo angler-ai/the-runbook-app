@@ -147,6 +147,7 @@ const PRD_TOOLS: &[&str] = &[
     "rerun_execution",
     "send_execution_signal",
     "list_my_tasks",
+    "summarize",
     "list_runner_credentials",
     "list_runner_proposals",
     "get_runner_proposal",

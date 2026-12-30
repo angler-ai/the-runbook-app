@@ -868,6 +868,8 @@ fn slack_environments(
         "user",
         "channel",
         "channel_kind",
+        "user_name",
+        "link",
         "ts",
         "thread_ts",
         "conversation",

@@ -159,6 +159,7 @@ fn fanout_step_title(intent: &runbook_engine::NotificationIntent) -> Option<&str
 
 /// One drain worker's stores. Tenant stores share a single connection pool.
 pub struct Drainer {
+    pub(crate) slack_receipts: Option<tokio::sync::mpsc::Sender<crate::slack_replies::Receipt>>,
     pub(crate) last_slack_purge: Option<std::time::Instant>,
     pub(crate) config: ServerConfig,
     base: Option<PostgresExecutionStore>,
@@ -209,6 +210,7 @@ impl Drainer {
             objects,
             last_swept: None,
             scheduled: None,
+            slack_receipts: None,
             last_slack_purge: None,
         }
     }
@@ -1068,8 +1070,16 @@ impl DrainWorker {
                                         }
                                     }
                                 };
+                                let (tx,mut rx)=tokio::sync::mpsc::channel::<crate::slack_replies::Receipt>(128);
+                                let receipts=async {
+                                    let b=crate::backends::PostgresBackends::new(&config, Arc::new(tokio::sync::Semaphore::new(1)),None);
+                                    while let Some(receipt)=rx.recv().await {
+                                        Box::pin(receipt.record(&b,&SlackHttp)).await;
+                                    }
+                                };
                                 let delivery=async {
                                     let mut worker=Drainer::new(config.clone(),settings).with_stop(flag.clone());
+                                    worker.slack_receipts=Some(tx);
                                     loop {
                                         if worker.slack_reply_pass().await.is_err(){
                                             crate::log::warning("slack","Slack reply queue unavailable");
@@ -1077,7 +1087,15 @@ impl DrainWorker {
                                         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                                     }
                                 };
-                                tokio::join!(indicators,delivery);
+                                let cleanup=async {
+                                    loop {
+                                        if Box::pin(worker.slack_silent_pass()).await.is_err(){
+                                            crate::log::warning("slack","Slack cleanup queue unavailable");
+                                        }
+                                        tokio::time::sleep(settings.idle).await;
+                                    }
+                                };
+                                tokio::join!(indicators,delivery,receipts,cleanup);
                             };
                             tokio::pin!(slack);
                             let normal = async {

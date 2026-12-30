@@ -9,7 +9,7 @@ pub enum Incoming {
     },
     Message {
         event_id: String,
-        message: SlackMessage,
+        message: Box<SlackMessage>,
         stop: bool,
     },
 }
@@ -78,7 +78,7 @@ pub fn parse(app: &SlackAppRecord, p: &Value) -> Option<Incoming> {
     Some(Incoming::Message {
         event_id: id(&p["event_id"])?,
         stop,
-        message: SlackMessage {
+        message: Box::new(SlackMessage {
             text: text.replace(&marker, "").trim().to_owned(),
             user,
             channel,
@@ -93,7 +93,7 @@ pub fn parse(app: &SlackAppRecord, p: &Value) -> Option<Incoming> {
             thread_ts,
             ts: time,
             mentioned,
-            conversation: String::new(),
-        },
+            ..Default::default()
+        }),
     })
 }

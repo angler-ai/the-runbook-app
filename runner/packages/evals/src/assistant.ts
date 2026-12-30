@@ -25,15 +25,20 @@ const project = fake ? 'fixture-project' : process.env.ASSISTANT_EVAL_VERTEX_PRO
 const binding = vertexBinding('vertex', project, 'global');
 if (!binding) throw new Error('Set ASSISTANT_EVAL_VERTEX_PROJECT');
 const budget = new Budget(Number(process.env.ASSISTANT_EVAL_MAX_USD));
-const deep = profileFor('deep', { project: binding.project_id, location: binding.region });
-const limits = modelLimits(deep.provider, deep.model);
-const profile = {
-  ...deep,
-  name: 'deep', effort: 'low' as const, vertexBinding: binding,
-  maxOutputTokens: limits.max_output_tokens ?? Number.MAX_SAFE_INTEGER,
-};
-if (profile.model !== 'claude-opus-5-6') throw new Error('Check the deep profile pricing');
-const { model, provider, effort } = profile;
+// Conversations use p and page summaries use s, both at low effort.
+function lowEffort(name: string, expected: string) {
+  const row = profileFor(name, { project: binding!.project_id, location: binding!.region });
+  if (row.model !== expected) throw new Error('Check the ' + name + ' profile pricing');
+  const limits = modelLimits(row.provider, row.model);
+  return { limits, profile: {
+    ...row, name, effort: 'low' as const, vertexBinding: binding,
+    maxOutputTokens: limits.max_output_tokens ?? Number.MAX_SAFE_INTEGER,
+  } };
+}
+const profiles = new Map([
+  ['p', lowEffort('deep', 'claude-opus-5-6')],
+  ['s', lowEffort('cheap', 'claude-haiku-5-5')],
+]);
 const calls = new Map<string, AssistantCall>();
 
 const server = createServer(async (req, res) => {
@@ -57,7 +62,7 @@ const server = createServer(async (req, res) => {
       const wire = JSON.parse(raw);
       let body;
       try {
-        body = fixtureStream(model, wire.fixture, wire.request);
+        body = fixtureStream(wire.model, wire.fixture, wire.request);
       } catch (error) {
         const message = error instanceof Error && error.message === 'Invalid thinking prefix'
           ? error.message : 'Invalid fixture request';
@@ -68,7 +73,10 @@ const server = createServer(async (req, res) => {
       return res.end(body);
     }
     const input = JSON.parse(raw) as AssistantRequest & { fixture?: Fixture };
-    if (input.profile_id !== 'p') return json(403, {});
+    const selected = profiles.get(input.profile_id);
+    if (!selected) return json(403, {});
+    const { profile, limits } = selected;
+    const { model, provider, effort } = profile;
     const token = fake ? 'fake-vertex-access-token' : await accessToken(process.env);
     if (!token) return json(503, {});
     if (req.url === ASSISTANT_CHECK) return json(200, { ok: true, model, provider, effort, ...limits });
@@ -104,7 +112,7 @@ const server = createServer(async (req, res) => {
           dispatched();
           return fetch(origin + '/vertex', {
             method: 'POST', redirect: 'error', signal: init?.signal, headers: { authorization: 'Bearer ' + key },
-            body: JSON.stringify({ fixture: input.fixture, request: JSON.parse(String(init?.body)) }),
+            body: JSON.stringify({ model, fixture: input.fixture, request: JSON.parse(String(init?.body)) }),
           });
         };
         return providerModel(profile, { access_token: token }, fetcher => reportErrors(callId, observeProviderFetch(

@@ -304,7 +304,7 @@ async fn turn_privacy_current_permissions_and_cancellation() {
             assert_eq!(checked.body["effort"],"low");
             assert_eq!(put(&get.headers["etag"], cfg.clone()).await.status, 412);
             let member_view = browser(f, "member", "GET", &base, Value::Null).await;
-            assert_eq!(member_view.body, json!({"enabled":true,"model":"fake"}));
+            assert_eq!(member_view.body, json!({"enabled":true,"model":"fake","summaries":{"enabled":false,"model":null}}));
             for (method, endpoint) in [
                 ("POST", "stream"),
                 ("POST", "check"),
@@ -571,7 +571,10 @@ async fn turn_privacy_current_permissions_and_cancellation() {
             }
             for route in runbook_model::assistant_api::ROUTES
                 .iter()
-                .filter(|route| !route.path.ends_with("/assistant"))
+                .filter(|route| {
+                    !route.path.ends_with("/assistant")
+                        && route.path != runbook_model::assistant_api::SUMMARIES
+                })
             {
                 let path = route.path
                     .replace("{org}", f.org.as_str())

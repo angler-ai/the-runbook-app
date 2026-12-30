@@ -1,5 +1,6 @@
 import { Navigate, useLocation, useMatch } from '@tanstack/react-router';
 import { useMe } from '../../api/hooks';
+import { profilePresets } from '../assistant/profile';
 import { RunnerHeader, RunnerDetailHeader, AllRunnersBadge } from './RunnerHeader';
 import { Proposals } from '../agents/Proposals';
 import { useOrgContext } from '../context/OrgContext';
@@ -166,7 +167,7 @@ export function RunnerSettingsPage() {
       case 'models':
         return (
           <Models
-            assistantPreset={hash === 'assistant-profile'}
+            preset={Object.values(profilePresets).find((preset) => preset.hash === hash)}
             status={status}
             org={org}
             editable={editable}

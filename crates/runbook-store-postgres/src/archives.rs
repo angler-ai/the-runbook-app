@@ -899,7 +899,8 @@ impl ArchiveIndex for PostgresExecutionStore {
                          floor(e.completed_at_ms::numeric / {DAY_MS})::bigint AS day \
                        FROM runbook.execution e JOIN runbook.execution_owner o USING (execution_id) \
                        WHERE o.org_id = $1 AND o.project_id = $2 AND e.status IN {FINISHED} \
-                       AND e.completed_at_ms < $3 AND NOT EXISTS(SELECT FROM runbook.draft_test t WHERE t.execution_id=e.execution_id) \
+                       AND e.completed_at_ms < $3 AND NOT EXISTS(SELECT FROM runbook.draft_test t WHERE t.execution_id=e.execution_id)
+                       AND NOT EXISTS(SELECT FROM runbook.slack_undecided u WHERE u.execution_id=e.execution_id) \
                        AND NOT EXISTS (SELECT 1 FROM runbook.archive_run r \
                                        WHERE r.execution_id = e.execution_id)) d \
                      WHERE {} \
@@ -948,7 +949,8 @@ impl ArchiveIndex for PostgresExecutionStore {
                            AND o.org_id = r.org_id AND o.project_id = r.project_id \
                          JOIN runbook.execution e ON e.execution_id = r.execution_id \
                          WHERE r.org_id = $1 AND r.project_id = $2 AND NOT a.stale \
-                         AND e.status IN {FINISHED} AND e.completed_at_ms < $3 AND NOT EXISTS(SELECT FROM runbook.draft_test t WHERE t.execution_id=e.execution_id) \
+                         AND e.status IN {FINISHED} AND e.completed_at_ms < $3 AND NOT EXISTS(SELECT FROM runbook.draft_test t WHERE t.execution_id=e.execution_id)
+                       AND NOT EXISTS(SELECT FROM runbook.slack_undecided u WHERE u.execution_id=e.execution_id) \
                          ORDER BY e.completed_at_ms, e.execution_id COLLATE \"C\" LIMIT $4"
                     ),
                     &[

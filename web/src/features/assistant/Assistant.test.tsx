@@ -23,6 +23,7 @@ const settings = {
   org_month_usd: 200,
   user_day_usd: 5,
   instructions: '',
+  summaries: { enabled: false, profile_id: '' },
 };
 const empty = { id: 'c', title: 'First chat', messages: [] };
 const action = {
@@ -295,7 +296,7 @@ it('links to setup when the only available group is hosted', async () => {
   );
   mount(<AssistantSettingsTab org="o" />);
   expect(await screen.findByText('Set up a runner')).toHaveAttribute('href', '/runner');
-  expect(screen.getByRole('checkbox')).toBeDisabled();
+  for (const box of screen.getAllByRole('checkbox')) expect(box).toBeDisabled();
 });
 
 const catalog = {
@@ -520,11 +521,11 @@ it.each(['', 'custom'])(
     expect(await screen.findByRole('option', { name: /low.*Recommended/ })).toHaveValue('fast');
     expect(screen.getByRole('combobox', { name: 'Model profile' })).toHaveValue(saved || 'fast');
     expect(screen.queryByText(/profiles starts a new conversation/i)).toBeNull();
-    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /Enable for everyone/ })).not.toBeChecked();
     expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
     expect(put).not.toHaveBeenCalled();
     expect(screen.queryByText(/spent this month|Loading monthly use/)).toBeNull();
-    await user.click(screen.getByRole('checkbox'));
+    await user.click(screen.getByRole('checkbox', { name: /Enable for everyone/ }));
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() =>
       expect(put).toHaveBeenCalledWith(
@@ -542,6 +543,48 @@ it('offers a prefilled profile when the recommended effort is unavailable', asyn
     '/runner/group_sample/models#assistant-profile',
   );
   expect(screen.getByRole('combobox', { name: 'Model profile' })).toHaveValue('');
+});
+
+const haiku = { ...recommended, id: 'small', name: 'Summaries', model: 'claude-haiku-5-5' };
+const summarize = { name: /Show a Summarize button/ };
+it('turns summaries on while the assistant stays off, with the suggested profile', async () => {
+  const put = vi.fn();
+  profilesForSettings('', [{ ...recommended, id: 'other', model: 'large' }, haiku]);
+  server.use(
+    http.put(base, async ({ request }) => {
+      put(await request.json(), request.headers.get('if-match'));
+      return HttpResponse.json(settings);
+    }),
+  );
+  const user = mount(<AssistantSettingsTab org="o" />);
+  const picker = await screen.findByRole('combobox', { name: 'Summary model profile' });
+  await waitFor(() => expect(picker).toHaveValue('small'));
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+  await user.click(screen.getByRole('checkbox', summarize));
+  await user.click(screen.getByRole('button', { name: 'Save changes' }));
+  expect(await screen.findByText('Settings saved.')).toBeVisible();
+  expect(put).toHaveBeenCalledExactlyOnceWith(
+    {
+      ...settings,
+      enabled: false,
+      profile_id: '',
+      summaries: { enabled: true, profile_id: 'small' },
+    },
+    expect.any(String),
+  );
+});
+it('needs a summary profile before saving and links to a prefilled one', async () => {
+  profilesForSettings('', [{ ...haiku, options: { effort: 'high' } }]);
+  const user = mount(<AssistantSettingsTab org="o" />);
+  expect(await screen.findByRole('link', { name: 'Create summary profile' })).toHaveAttribute(
+    'href',
+    '/runner/group_sample/models#summaries-profile',
+  );
+  await user.click(screen.getByRole('checkbox', summarize));
+  const save = screen.getByRole('button', { name: 'Save changes' });
+  expect(save).toBeDisabled();
+  await user.selectOptions(screen.getByLabelText('Summary model profile'), 'small');
+  expect(save).toBeEnabled();
 });
 
 it('skips an otherwise recommended provider whose model credential is restricted to a different group', async () => {

@@ -128,6 +128,8 @@ use runbook_spec::ir::{SlackEnvironments, SlackTrigger};
 pub struct SlackMessage {
     pub text: String,
     pub user: String,
+    pub user_name: String,
+    pub link: String,
     pub channel: String,
     pub channel_kind: String,
     pub thread_ts: String,

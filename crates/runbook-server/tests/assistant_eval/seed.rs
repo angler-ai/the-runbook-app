@@ -106,6 +106,9 @@ pub async fn prepare(f: &Fixture, case: &str, url: &str) -> Seed {
     settings["runner_id"] = json!(reg.install);
     settings["profile_id"] = json!("p");
     settings["runner_group_id"] = json!(reg.group);
+    if case.starts_with(summaries::PREFIX) {
+        settings["summaries"] = json!({"enabled":true,"profile_id":"s"});
+    }
     let mut headers = headers.to_vec();
     headers.push(("if-match", &get.headers["etag"]));
     let updated = f.request("PUT", &path, None, &headers, settings).await;

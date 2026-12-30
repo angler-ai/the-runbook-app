@@ -66,6 +66,12 @@ export async function mintGoogleToken(config: Config, capability: string, releas
   return { token: result.token, expiresAt: result.expiresAt! };
 }
 
+/** During an upgrade an older API answers 400 to `credential.write_risk`. It
+ * cannot clean up runs either, so the sandbox request may go ahead. */
+export function auditAccepted(response: Pick<Response, 'ok' | 'status'>, action: Parameters<EgressAudit>[0]) {
+  return response.ok || (response.status === 400 && action === 'credential.write_risk');
+}
+
 export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 'verifyCapability'>, store: MaterialStore, publicHost: string) {
   const listeners = new Map<string, { listener: Awaited<ReturnType<typeof sandboxListener>>; capability: string }>();
   const creating = new Set<string>();
@@ -91,7 +97,7 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
       headers: { authorization: `Bearer ${config.outboundTokens.api}`, 'content-type': 'application/json' },
       body: JSON.stringify({ capability, action, credential_id: credentialId, detail }), redirect: 'error', signal: AbortSignal.timeout(10_000),
     });
-    if (!response.ok) throw new Error('audit unavailable');
+    if (!auditAccepted(response, action)) throw new Error('audit unavailable');
   }
 
   async function policy(capability: string): Promise<EgressPolicy> {
@@ -100,7 +106,7 @@ export function sandboxRoute(config: Config, verifier: Pick<CapabilityVerifier, 
       const response = await fetch(`${config.urls.api}/internal/egress/policy`, {
         method: 'POST',
         headers: { authorization: `Bearer ${config.outboundTokens.api}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ capability, connection_limits_version: 1 }), redirect: 'error', signal: AbortSignal.timeout(10_000),
+        body: JSON.stringify({ capability, connection_limits_version: 1, tracks_writes: true }), redirect: 'error', signal: AbortSignal.timeout(10_000),
       });
       if (!response.ok) throw new Error();
       const result = await response.json() as EgressPolicy;

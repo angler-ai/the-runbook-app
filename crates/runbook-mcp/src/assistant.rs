@@ -235,6 +235,8 @@ fn classified(name: &str) -> Option<Mode> {
         | "set_trigger_policy"
         | "share_runner_credential"
         | "share_runner_vault"
+        // It spends the same budget, and the assistant can read the page.
+        | "summarize"
         | "test_function"
         | "test_project_slack"
         | "test_runner_credential"

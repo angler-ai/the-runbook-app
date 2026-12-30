@@ -1,9 +1,27 @@
 import type { Credential } from '../runner/Credentials';
 import type { Share } from '../runner/resources';
 
-export const assistantModel = 'claude-opus-5-6';
-export function recommendedModel(id: string) {
-  return /(?:^|[/:.])claude-opus-5-6(?:[-@](?:\d{8}|\d{4}-\d{2}-\d{2}))?$/i.test(id);
+// Low-effort profiles suggested in the Assistant settings. The hash opens the
+// prefilled form on the runner's Models page.
+export const profilePresets = {
+  assistant: {
+    hash: 'assistant-profile',
+    name: 'Assistant',
+    model: 'claude-opus-5-6',
+    purpose: 'the assistant',
+  },
+  summaries: {
+    hash: 'summaries-profile',
+    name: 'Summaries',
+    model: 'claude-haiku-5-5',
+    purpose: 'summaries',
+  },
+} as const;
+export type ProfilePreset = (typeof profilePresets)[keyof typeof profilePresets];
+
+export function recommendedModel(id: string, { model }: ProfilePreset) {
+  const dated = '(?:[-@](?:\\d{8}|\\d{4}-\\d{2}-\\d{2}))?$';
+  return new RegExp('(?:^|[/:.])' + model + dated, 'i').test(id);
 }
 
 // Filter on the access metadata the runner exposes. The server rechecks

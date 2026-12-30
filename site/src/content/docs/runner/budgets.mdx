@@ -65,6 +65,9 @@ reservation counts until reconciliation.
 A provider rejection before output with no usage releases the reservation
 at zero cost. The gateway settles it before sending the final `done` event.
 
+[Page summaries](/agents/assistant/#page-summaries) count toward the same
+caps. A summary that is already saved costs nothing to open.
+
 ### Claude prompt caching
 
 For Claude API and Vertex assistant calls, the gateway caches the shared

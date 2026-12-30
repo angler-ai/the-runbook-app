@@ -530,13 +530,39 @@ pub fn assistant_reader<B: Backends>(
     router: &Router<B>,
     session: crate::ResolvedSession,
 ) -> RouterBackend<'_, B, Unlimited> {
+    reader(router, Some(session), String::new())
+}
+
+/// The assistant's read-only backend for a page summary. It also serves a
+/// bearer, and redacts every reply as strictly as run data.
+pub fn summary_reader<'a, B: Backends>(
+    router: &'a Router<B>,
+    credential: &Credential,
+) -> RouterBackend<'a, B, Unlimited> {
+    let (session, secret) = match credential {
+        Credential::Session(session) => (Some(session.clone()), String::new()),
+        Credential::Bearer(secret) | Credential::ResolvedBearer(secret, _) => {
+            (None, secret.clone())
+        }
+    };
+    let mut backend = reader(router, session, secret);
+    backend.model_read = Some(assistant::Read::Data);
+    backend.max_calls = 500;
+    backend
+}
+
+fn reader<B: Backends>(
+    router: &Router<B>,
+    oauth: Option<crate::ResolvedSession>,
+    secret: String,
+) -> RouterBackend<'_, B, Unlimited> {
     RouterBackend {
         router,
         slots: &Unlimited,
-        secret: String::new(),
+        secret,
         request_id: nonce(&router.backends).unwrap_or_default(),
         auth: Authenticated {
-            oauth: Some(session),
+            oauth,
             ..Default::default()
         },
         steps: HashMap::new(),
@@ -624,7 +650,10 @@ impl<B: Backends, S: CallSlots> AsyncBackend for RouterBackend<'_, B, S> {
         )?;
         if let Some(action) = self.assistant {
             if (request.path.starts_with("/v1/orgs/")
-                && request.path.split('/').nth(4) == Some("assistant"))
+                && matches!(
+                    request.path.split('/').nth(4),
+                    Some("assistant" | "summaries")
+                ))
                 || request.path.contains("/decisions")
                 || request.path.ends_with("/decision")
                 || request.path.ends_with("/decide")
@@ -675,8 +704,17 @@ impl<B: Backends, S: CallSlots> AsyncBackend for RouterBackend<'_, B, S> {
                 request.body["if_match"] = Value::String(tag.clone());
             }
         }
+        // A summary waits on the model for most of its time and limits itself
+        // per person, so it never holds a worker slot.
+        let summary = request.method == "POST"
+            && crate::directory::match_path(runbook_model::assistant_api::SUMMARIES, &request.path)
+                .is_some();
         let response = {
-            let _slot = self.slots.acquire().await.map_err(busy)?;
+            let _slot = if summary {
+                None
+            } else {
+                Some(self.slots.acquire().await.map_err(busy)?)
+            };
             // Boxed: the router's future is large, and the tool's own future
             // would otherwise embed it (the worker's stack, and Workers', are
             // small).

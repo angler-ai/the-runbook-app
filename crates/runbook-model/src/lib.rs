@@ -678,6 +678,10 @@ pub struct ExecutionParentView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ExecutionView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slack_question_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slack_reply_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_root_id: Option<ExecutionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_ms: Option<i64>,

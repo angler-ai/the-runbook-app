@@ -223,7 +223,11 @@ async fn read_project(c: &Client, scope: &TenantScope) -> Result<ProjectData, Po
     }
     for row in c
         .query(
-            "SELECT key, concurrency_limit, active FROM runbook.admission_pool \
+            // An undecided follow-up can still occupy a slot when the snapshot starts.
+            "SELECT key, concurrency_limit, active - (SELECT count(*)::int
+                FROM runbook.admission a JOIN runbook.slack_undecided u USING(execution_id)
+                WHERE (a.org_id,a.project_id,a.key)=(p.org_id,p.project_id,p.key) AND a.state='admitted')
+             FROM runbook.admission_pool p \
              WHERE org_id = $1 AND project_id = $2 AND key NOT LIKE 'test/%'",
             &tenant,
         )
@@ -235,7 +239,9 @@ async fn read_project(c: &Client, scope: &TenantScope) -> Result<ProjectData, Po
             .query(
                 "SELECT execution_id FROM runbook.admission \
                  WHERE org_id = $1 AND project_id = $2 AND key = $3 \
-                 AND queue_order IS NOT NULL ORDER BY queue_order",
+                 AND queue_order IS NOT NULL
+                 AND execution_id NOT IN (SELECT execution_id FROM runbook.slack_undecided)
+                 ORDER BY queue_order",
                 &[tenant[0], tenant[1], &key],
             )
             .await
@@ -256,7 +262,8 @@ async fn read_project(c: &Client, scope: &TenantScope) -> Result<ProjectData, Po
         .query(
             "SELECT e.execution_id FROM runbook.execution e \
              JOIN runbook.execution_owner o USING (execution_id) \
-             WHERE o.org_id = $1 AND o.project_id = $2 AND NOT EXISTS (SELECT FROM runbook.draft_test t WHERE t.execution_id=e.execution_id)",
+             WHERE o.org_id = $1 AND o.project_id = $2 AND NOT EXISTS (SELECT FROM runbook.draft_test t WHERE t.execution_id=e.execution_id)
+                 AND NOT EXISTS(SELECT FROM runbook.slack_undecided u WHERE u.execution_id=e.execution_id)",
             &tenant,
         )
         .await
@@ -280,6 +287,7 @@ async fn read_project(c: &Client, scope: &TenantScope) -> Result<ProjectData, Po
     for row in c
         .query(
             "SELECT key FROM runbook.blob b WHERE b.org_id = $1 AND b.project_id = $2 AND NOT EXISTS(SELECT FROM runbook.draft_test t WHERE t.execution_id=b.execution_id)
+                 AND NOT EXISTS(SELECT FROM runbook.slack_undecided u WHERE u.execution_id=b.execution_id)
              AND NOT EXISTS (
                 SELECT 1 FROM runbook.git_sync_item i
                 WHERE i.org_id=b.org_id AND i.project_id=b.project_id

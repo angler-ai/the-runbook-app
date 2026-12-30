@@ -19,6 +19,9 @@ impl SlackFeedback {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ExecutionDocumentView {
+    /// Final runbook outputs shown alongside a Slack delivery receipt.
+    #[serde(default, skip_serializing_if = "Data::is_empty")]
+    pub outputs: Data,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slack_feedback: Option<SlackFeedback>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

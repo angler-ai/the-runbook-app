@@ -33,8 +33,13 @@ async function listen(server, bind = 0) {
   await once(server, 'listening');
   return 'http://127.0.0.1:' + server.address().port;
 }
+let summaries = 0;
 function script(request) {
   const messages = request.messages;
+  // A summary is one call without tools. Number each reply so the test can
+  // tell a saved summary from a new one.
+  if (messages[0].content[0]?.text?.startsWith('Summarize '))
+    return { delta: 'Summary ' + ++summaries + ' is ready. **One approval** is waiting.' };
   const index = messages.findLastIndex((m) => m.role === 'user' && m.content[0]?.type === 'text');
   // Anthropic can combine adjacent user messages after an interruption.
   const text = messages[index].content.findLast(

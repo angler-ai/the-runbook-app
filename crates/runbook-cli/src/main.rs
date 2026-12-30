@@ -79,6 +79,11 @@ pub enum Commands {
     User(admin::UserCommands),
     #[command(subcommand, about = "Invite people to the organization by email")]
     Invitation(admin::InvitationCommands),
+    #[command(
+        subcommand,
+        about = "Summarize a run, runbook, Home, project or the analytics page (spends the assistant's budget)"
+    )]
+    Summary(runbook_cli::summary::SummaryCommands),
     #[command(about = "Search the runbooks, runs, open steps, memory and skills you can read")]
     Search(admin::SearchArgs),
     #[command(
@@ -197,6 +202,7 @@ impl Commands {
             Commands::User(cmd) => cmd.json(),
             Commands::Invitation(cmd) => cmd.json(),
             Commands::Search(args) => args.json,
+            Commands::Summary(cmd) => cmd.json(),
             Commands::Docs(cmd) => cmd.json(),
             Commands::Project(cmd) => cmd.json(),
             Commands::Team(cmd) => cmd.json(),
@@ -1777,6 +1783,7 @@ fn run() -> i32 {
         Commands::Invitation(cmd) => with_env(&cli_env, |env| admin::handle_invitation(env, cmd)),
         Commands::Docs(cmd) => with_env(&cli_env, |env| docs::handle(env, cmd)),
         Commands::Search(args) => with_env(&cli_env, |env| admin::handle_search(env, args)),
+        Commands::Summary(cmd) => with_env(&cli_env, |env| runbook_cli::summary::handle(env, cmd)),
         Commands::Project(cmd) => with_env(&cli_env, |env| admin::handle_project(env, cmd)),
         Commands::Team(cmd) => with_env(&cli_env, |env| admin::handle_team(env, cmd)),
         Commands::Token(cmd) => with_env(&cli_env, |env| tokens::handle_token(env, cmd)),

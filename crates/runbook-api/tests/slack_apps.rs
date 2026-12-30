@@ -163,6 +163,7 @@ fn no_provider_error_or_inaccessible_runbook_in_responses() {
         "/manifest",
         json!({"name":"Help","follow_ups":false}),
     );
+    assert!(!preview.body["manifest"].to_string().contains("request_url"));
     let mut create = body();
     create["id"] = preview.body["id"].clone();
     let saved = call("POST", "", create);

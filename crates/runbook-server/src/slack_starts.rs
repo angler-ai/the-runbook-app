@@ -50,9 +50,9 @@ pub struct Access {
     checked: HashMap<(String, String), Instant>,
     workspace: Option<(String, Instant, HashMap<String, Member>)>,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Member {
-    Human,
+    Human(String),
     Bot,
     Restricted,
 }
@@ -78,7 +78,23 @@ fn member(u: &serde_json::Value, team: &str) -> Lookup<Member> {
     Ok(if u["is_bot"].as_bool().ok_or(0u64)? {
         Member::Bot
     } else {
-        Member::Human
+        let name = [
+            &u["profile"]["display_name"],
+            &u["profile"]["real_name"],
+            &u["real_name"],
+            &u["id"],
+        ]
+        .into_iter()
+        .filter_map(|s| s.as_str())
+        .map(|s| {
+            s.chars()
+                .filter(|c| !c.is_control())
+                .take(80)
+                .collect::<String>()
+        })
+        .find(|s| !s.trim().is_empty())
+        .unwrap_or_default();
+        Member::Human(name.trim().to_owned())
     })
 }
 fn next_cursor(page: &serde_json::Value) -> Lookup<String> {
@@ -152,7 +168,7 @@ impl Access {
     ) -> Lookup<bool> {
         let (_, _, users) = self.workspace.as_mut().ok_or(0u64)?;
         let flags = if let Some(flags) = users.get(user) {
-            *flags
+            flags.clone()
         } else {
             let data = http
                 .slack_api(token, "users.info", &[("user", user)], None)
@@ -164,12 +180,12 @@ impl Access {
             }
             let flags = member(u, team)?;
             if users.len() < 50000 {
-                users.insert(user.to_owned(), flags);
+                users.insert(user.to_owned(), flags.clone());
             }
             flags
         };
         Ok(match flags {
-            Member::Human => true,
+            Member::Human(_) => true,
             Member::Bot => allow_bot,
             Member::Restricted => false,
         })
@@ -554,6 +570,20 @@ async fn start(
             return Err(DENIED.into());
         }
     }
+    let mut names = vec![];
+    for message in &job.messages {
+        let name = match access
+            .workspace
+            .as_ref()
+            .and_then(|(_, _, users)| users.get(&message.user))
+        {
+            Some(Member::Human(name)) => name,
+            _ => &message.user,
+        };
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
     drop(access);
     if let Some(id) = &job.stop {
         let work = Box::pin(begin_actor(store, &b.directory(), job.scope.clone(), id))
@@ -580,7 +610,13 @@ async fn start(
     let omit: Vec<_> = job.messages.iter().map(|m| m.ts.clone()).collect();
     let m = job.messages.last_mut().ok_or(FAILED)?;
     m.text = combined;
-    m.conversation = history(http, token, &a.bot_user_id, m, &omit).await?;
+    m.user_name = names.join(", ");
+    let (conversation, slack_question_url) = tokio::join!(
+        history(http, token, &a.bot_user_id, m, &omit),
+        crate::slack_http::permalink(http, token, &m.channel, &omit[0])
+    );
+    m.conversation = conversation?;
+    m.link = slack_question_url.clone().unwrap_or_default();
     let inputs = runbook_engine::slack_start(trigger, m, job.received).map_err(|_| FAILED)?;
     let occasion = format!("{}:{}:{}", a.team_id, m.channel, m.ts);
     let key = start_key("slack", &job.runbook, &trigger.id, &occasion);
@@ -626,6 +662,9 @@ async fn start(
             }
             _ => FAILED,
         })?;
+    crate::slack_http::Permalink::Question
+        .save(store, &job.claim, slack_question_url)
+        .await;
     let _ = Box::pin(runbook_api::triggers::attempt(
         b,
         &job.scope,

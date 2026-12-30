@@ -426,6 +426,7 @@ and approvals. Reuse its exact `source_sequence`.
 | `reassign_step` | `runbook step reassign <step_run_id> --to <to> --revision <revision> --json` | Reassign a step to a routing choice at its current revision. |
 | `record_late_result` | `runbook run record-result <step_run_id> --reason <reason> --outputs <outputs> --json` | Amend a timed-out step without running it again. Human project admins. |
 | `test_runbook_draft` | `runbook run test <runbook> --revision <revision> --json` | Test a draft revision. A reachable write-labelled host blocks the test before start and identifies the agent and host. Functions require the browser. |
+| `summarize` | `runbook summary run <exe> [--refresh] --json` | Also `summary runbook`, `home`, `project` and `analytics`. Changes nothing. A new summary spends from the assistant's budget, a saved one is free. A model wrote the text, so check the page before acting on it. |
 | `get_assistant_settings` | `runbook org assistant settings --json` | Read settings and ETag. |
 | `update_assistant_settings` | `runbook org assistant update --file <file> --etag <etag> --json` | Administrator only. |
 | `get_assistant_usage` | `runbook org assistant usage --from <from> --to <to> --json` | Inclusive UTC dates. |

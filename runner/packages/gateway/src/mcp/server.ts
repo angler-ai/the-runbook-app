@@ -177,7 +177,7 @@ export function mcpRoute(config: Config, verifier: Pick<CapabilityVerifier, 'ver
           const liveSecrets = store.redactionValues(claims);
           const redacted = redactValue(args, (value) => redaction.redact(value, liveSecrets)) as Record<string, unknown>;
           record = {
-            capability, server_id: match.entry.id, tool: match.name, result_bytes: 0, duration_ms: 0,
+            capability, server_id: match.entry.id, tool: match.name, read_only: match.label === 'read', result_bytes: 0, duration_ms: 0,
             args_bytes: Buffer.byteLength(JSON.stringify(args)),
             args_redacted: Buffer.byteLength(JSON.stringify(redacted)) <= 32 * 1024 ? redacted : { truncated: true },
           };

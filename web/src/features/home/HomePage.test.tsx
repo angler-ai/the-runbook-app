@@ -858,3 +858,69 @@ it('adds at most three failing runbooks beyond the recent failed runs', async ()
   expect(within(failed).getByText('Other 2')).toBeVisible();
   expect(within(failed).queryByText('Other 3')).toBeNull();
 });
+
+describe('Home summary', () => {
+  const summaries = (projects: unknown[], asked: unknown[]) => [
+    http.get('*/v1/orgs/:org/projects', () => HttpResponse.json({ items: projects })),
+    http.get('*/v1/orgs/:org/assistant', () =>
+      HttpResponse.json({ enabled: false, model: null, summaries: { enabled: true, model: 'm' } }),
+    ),
+    http.get('*/v1/orgs/:org/summaries', () =>
+      HttpResponse.json({ status: 404, code: 'resource.not_found' }, { status: 404 }),
+    ),
+    http.post('*/v1/orgs/:org/summaries', async ({ request }) => {
+      const { subject } = (await request.json()) as { subject: { kind: string } };
+      asked.push(subject);
+      return HttpResponse.json({
+        text: 'About ' + subject.kind,
+        created_at_ms: Date.now(),
+        expires_at_ms: Date.now() + 900_000,
+        cached: false,
+        model: 'm',
+        cost_usd: 0,
+        truncated: false,
+      });
+    }),
+  ];
+  const prod = { id: 'prj_1', slug: 'prod', title: 'Production', org_id: 'org_1' };
+  const other = { id: 'prj_2', slug: 'other', title: 'Other', org_id: 'org_1' };
+
+  it('covers the project shown and switches to all projects in one step', async () => {
+    const asked: unknown[] = [];
+    server.use(...handlers());
+    server.use(...summaries([prod, other], asked));
+    // The read that a new choice starts can finish after the new summary.
+    let release = () => {};
+    server.use(
+      http.get('*/v1/orgs/:org/summaries', async ({ request }) => {
+        if (new URL(request.url).searchParams.get('kind') === 'home')
+          await new Promise<void>((resolve) => (release = resolve));
+        return HttpResponse.json({ status: 404 }, { status: 404 });
+      }),
+    );
+    renderAt('/p/prod');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Summarize' }));
+    expect(await screen.findByText('About project')).toBeInTheDocument();
+    const scope = screen.getByRole('combobox', { name: 'Summary covers' });
+    await user.selectOptions(scope, 'All projects');
+    expect(screen.queryByText('About project')).toBeNull();
+    expect(await screen.findByText('About home')).toBeInTheDocument();
+    release();
+    await act(() => delay(20));
+    expect(screen.getByText('About home')).toBeInTheDocument();
+    expect(scope).toBeInTheDocument();
+    expect(asked).toEqual([{ kind: 'project', project_id: 'prj_1' }, { kind: 'home' }]);
+    await expectNoAxeViolations(screen.getByRole('main'));
+  });
+
+  it('offers no choice with a single project', async () => {
+    const asked: unknown[] = [];
+    server.use(...handlers());
+    server.use(...summaries([prod], asked));
+    renderAt('/p/prod');
+    await userEvent.click(await screen.findByRole('button', { name: 'Summarize' }));
+    expect(await screen.findByText('About project')).toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Summary covers' })).toBeNull();
+  });
+});

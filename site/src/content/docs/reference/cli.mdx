@@ -32,6 +32,7 @@ These work with every command.
 - [`org`](#runbook-org): Organizations and their security policy
 - [`user`](#runbook-user): Pilot administration: users
 - [`invitation`](#runbook-invitation): Invite people to the organization by email
+- [`summary`](#runbook-summary): Summarize a run, runbook, Home, project or the analytics page (spends the assistant's budget)
 - [`search`](#runbook-search): Search the runbooks, runs, open steps, memory and skills you can read
 - [`docs`](#runbook-docs): Read the connected server release’s documentation
 - [`project`](#runbook-project): Pilot administration: projects and project roles
@@ -2024,6 +2025,115 @@ runbook invitation revoke <INVITATION> [OPTIONS]
 
 **Options**
 
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
+## `runbook summary`
+
+Summarize a run, runbook, Home, project or the analytics page (spends the assistant's budget)
+
+```text
+runbook summary <COMMAND>
+```
+
+**Commands**
+
+- [`run`](#runbook-summary-run): Summarize a run
+- [`runbook`](#runbook-summary-runbook): Summarize a runbook and its recent runs
+- [`home`](#runbook-summary-home): Summarize what needs you across projects
+- [`project`](#runbook-summary-project): Summarize a project
+- [`analytics`](#runbook-summary-analytics): Summarize the analytics page (organization admins)
+
+### `runbook summary run`
+
+Summarize a run
+
+```text
+runbook summary run <ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `ID`: Execution ID (exe_...) Required.
+
+**Options**
+
+- `--refresh`: Always write a new summary
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
+### `runbook summary runbook`
+
+Summarize a runbook and its recent runs
+
+```text
+runbook summary runbook <ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `ID`: Runbook ID (rb_...), or its slug with --project Required.
+
+**Options**
+
+- `--project <PROJECT>`: Project ID or slug Environment: `RUNBOOK_PROJECT`.
+- `--refresh`: Always write a new summary
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
+### `runbook summary home`
+
+Summarize what needs you across projects
+
+```text
+runbook summary home [OPTIONS]
+```
+
+**Options**
+
+- `--refresh`: Always write a new summary
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
+### `runbook summary project`
+
+Summarize a project
+
+```text
+runbook summary project <ID> [OPTIONS]
+```
+
+**Arguments**
+
+- `ID`: Project ID or slug Required. Environment: `RUNBOOK_PROJECT`.
+
+**Options**
+
+- `--refresh`: Always write a new summary
+- `--org <ORG>`: Organization ID (default: the only one visible)
+- `--json`: Output response as JSON
+
+### `runbook summary analytics`
+
+Summarize the analytics page (organization admins)
+
+```text
+runbook summary analytics [OPTIONS]
+```
+
+**Options**
+
+- `--from <FROM>`: First day, YYYY-MM-DD (default: 29 days before --to)
+- `--to <TO>`: Last day, inclusive (default: today in UTC)
+- `--tz <TZ>`: IANA time zone (default: UTC)
+- `--project <PROJECT>`: Project ID; repeat for several Repeatable.
+- `--runbook <RUNBOOK>`: Runbook ID; repeat for several Repeatable.
+- `--runner-group <RUNNER_GROUP>`: Runner group ID; repeat for several Repeatable.
+- `--agent <AGENT>`: Agent name; repeat for several Repeatable.
+- `--model <MODEL>`: Model; repeat for several Repeatable.
+- `--status <STATUS>`: Run status; repeat for several Repeatable.
+- `--start-kind <START_KIND>`: How runs started; repeat for several Repeatable.
+- `--refresh`: Always write a new summary
 - `--org <ORG>`: Organization ID (default: the only one visible)
 - `--json`: Output response as JSON
 

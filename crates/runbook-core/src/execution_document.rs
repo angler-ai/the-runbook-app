@@ -40,6 +40,11 @@ pub fn build_document(
         })
         .collect();
     ExecutionDocumentView {
+        outputs: if header.slack_reply_url.is_some() {
+            state.outputs.clone()
+        } else {
+            Default::default()
+        },
         slack_feedback: None,
         header,
         sections,
@@ -959,6 +964,9 @@ pub fn render_markdown_named(
         "Status: **{}**\n\n",
         escape(&serde_label(&header.status))
     ));
+    if let Some(url) = &header.slack_reply_url {
+        out.push_str(&format!("[Replied in Slack](<{url}>)\n\n"));
+    }
     if let Some(superseded) = &header.superseded_by {
         out.push_str(&format!(
             "Cancelled: replaced by {} started by {}\n\n",
