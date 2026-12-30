@@ -127,6 +127,12 @@ jobs:
           scripts/dev/helm-ci-tools.sh
           echo "KUBECONFIG=$RUNNER_TEMP/runbook-helm.kubeconfig" >> "$GITHUB_ENV"
       - run: npm ci --prefix runner
+      # The smoke runs commands through the controller's driver, which redacts
+      # their output and refuses to run without this module.
+      - name: Build the redaction module
+        run: |
+          rustup toolchain install
+          npm run wasm:build --prefix runner
       - name: Provision kind and Calico
         run: scripts/dev/helm-kind-cluster.sh
       - name: Build and load the sandbox and function images
