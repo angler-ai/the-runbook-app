@@ -45,6 +45,10 @@ appear under **No project**. The API, CLI and `org_analytics` return
 `assistant_usd` alongside `model_usd`, `compute_usd` and `total_usd`.
 Use assistant usage to see spend by person.
 
+**Summaries** shows the cost of [page summaries](/agents/assistant/#page-summaries)
+on its own line. The API returns it as `summaries_usd`. It is part of
+`total_usd` but not of `assistant_usd`.
+
 ## History and access
 
 After an upgrade, the server processes runs that still have live detail.

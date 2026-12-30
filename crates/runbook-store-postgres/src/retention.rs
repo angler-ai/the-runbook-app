@@ -196,6 +196,16 @@ impl RunStore for PostgresExecutionStore {
             if crate::draft_test::check(c, id).await? {
                 return Err(StoreError::InvalidBatch("test.report_unavailable"));
             }
+            if c.query_opt(
+                "SELECT FROM runbook.slack_undecided WHERE execution_id=$1",
+                &[&id.as_str()],
+            )
+            .await
+            .map_err(db)?
+            .is_some()
+            {
+                return Err(StoreError::InvalidBatch("store.execution_open"));
+            }
             let slice = read_slice(c, &self.scope, id).await?;
             if !finished(slice.run.projection.status) {
                 return Err(StoreError::InvalidBatch("store.execution_open"));
@@ -215,6 +225,7 @@ impl RunStore for PostgresExecutionStore {
         }
         // Fetch immutable input before locking the head. Missing or slow
         // object storage must not prevent a person from deleting a run.
+        let silent = reason == crate::slack_replies::SILENT_REASON;
         let retention = reason == runbook_core::archives::RETENTION_REASON;
         let seed = if retention {
             None
@@ -233,7 +244,7 @@ impl RunStore for PostgresExecutionStore {
                 // takes it out of its file too (never a silent no-op).
                 if let Ok(tombstone) = &existing
                     && tombstone.reason == runbook_core::archives::RETENTION_REASON
-                    && reason != runbook_core::archives::RETENTION_REASON
+                    && !retention && !silent
                 {
                     // A concurrent single-run deletion that took the
                     // tombstone first: return its tombstone, as a repeat
@@ -274,6 +285,28 @@ impl RunStore for PostgresExecutionStore {
                 catalog::release_admission(c,&self.scope,id).await?;
             }else if let Some(seed) = seed {
                 self.refresh_before_delete(c, id, head.projection.sequence, seed).await?;
+            }
+            if silent {
+                // Ordinary manual deletes tolerate a failed analytics refresh.
+                // An automatic cleanup must keep the last cost and token totals.
+                if crate::slack_replies::protected(c, &self.scope, id).await?
+                    || crate::slack_replies::delivering(c, &self.scope, id).await? || c.query_opt("SELECT 1 FROM runbook.slack_silent p
+                    JOIN runbook.analytics_run a USING(execution_id)
+                    WHERE p.execution_id=$1 AND a.org_id=$2 AND a.sequence=$3
+                      AND NOT EXISTS (SELECT FROM runbook.archive_run WHERE execution_id=$1)
+                    FOR UPDATE OF p", &[&id.as_str(), &self.scope.org_id.as_str(), &crate::rows::int(head.projection.sequence)?])
+                    .await.map_err(db)?.is_none() {
+                    return Err(StoreError::InvalidBatch("slack.cleanup_not_ready"));
+                }
+                c.execute("DELETE FROM runbook.run_metric WHERE org_id=$1 AND execution_id=$2",
+                    &[&self.scope.org_id.as_str(), &id.as_str()]).await.map_err(db)?;
+                c.execute("UPDATE runbook.slack_message SET body=NULL,sender='',
+                    rate_key=CASE WHEN started_at > extract(epoch FROM statement_timestamp())*1000-3600000
+                        THEN sha256(convert_to(app_id||'/'||sender,'UTF8')) END
+                    WHERE claim_id=$1 AND started_at IS NOT NULL", &[&id.as_str()]).await.map_err(db)?;
+                c.execute("INSERT INTO runbook.org_audit(org_id,project_id,action,target_kind,target_id)
+                    VALUES($1,$2,'slack.silent_removed','execution',$3)",
+                    &[&self.scope.org_id.as_str(),&self.scope.project_id.as_str(),&id.as_str()]).await.map_err(db)?;
             }
             if retention
                 && (!crate::archives::archived_current(c, &self.scope, id, head.revision).await?
@@ -421,7 +454,9 @@ impl RunStore for PostgresExecutionStore {
             crate::webhooks::delete_run_rows(c, &self.scope, id).await?;
             // ARC2: retention keeps the summary row (the archive is the
             // copy); any other deletion takes the run out of its file.
-            crate::archives::on_deletion(c, id.as_str(), reason).await?;
+            if !silent {
+                crate::archives::on_deletion(c, id.as_str(), reason).await?;
+            }
             self.checkpoint(WriteStage::RunDeletion)?;
             c.execute(
                 "INSERT INTO runbook.tombstone (execution_id, org_id, project_id, body) \
@@ -476,7 +511,8 @@ impl RunStore for PostgresExecutionStore {
                 "SELECT e.execution_id FROM runbook.execution e \
                  JOIN runbook.execution_owner o USING (execution_id) \
                  WHERE o.org_id = $1 AND o.project_id = $2 AND e.runbook_id = $3 \
-                 AND NOT EXISTS(SELECT FROM runbook.draft_test t WHERE t.execution_id=e.execution_id) AND e.status IN ('succeeded', 'failed', 'cancelled') \
+                 AND NOT EXISTS(SELECT FROM runbook.draft_test t WHERE t.execution_id=e.execution_id)
+                 AND NOT EXISTS(SELECT FROM runbook.slack_undecided u WHERE u.execution_id=e.execution_id) AND e.status IN ('succeeded', 'failed', 'cancelled') \
                  AND e.completed_at_ms >= $4 AND e.completed_at_ms < $5 \
                  ORDER BY e.completed_at_ms, e.execution_id",
                 &[

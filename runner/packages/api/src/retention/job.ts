@@ -35,7 +35,7 @@ interface Snapshot {
   last_tool_id: string | null;
 }
 
-const snapshot = `
+export const snapshot = `
     WITH eligible AS (
       SELECT step_run_id FROM (${details}) detail GROUP BY step_run_id
       HAVING max(at) < $1 AND NOT bool_or(blocked)

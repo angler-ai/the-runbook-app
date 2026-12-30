@@ -808,9 +808,11 @@ impl SlackAppStore for FakeAppStore {
             }) {
                 return Err(StoreError::InvalidBatch("slack_app.exists"));
             }
-            slack
-                .saved
-                .push((app.clone(), token.unwrap(), signing.unwrap()));
+            slack.saved.push((
+                app.clone(),
+                token.unwrap_or_else(|| SealedSecret(String::new())),
+                signing.unwrap(),
+            ));
         } else {
             let row = slack
                 .saved

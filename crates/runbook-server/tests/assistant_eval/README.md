@@ -44,7 +44,8 @@ separate untrusted page data following the user request. It signs thinking
 blocks and rejects replay after any change to tools, system text, prior
 messages or the thought itself. Moving cache markers are ignored.
 Each response reports 50 uncached input, 10 cache writes, 100 cache reads
-and 10 output tokens. The suite checks the resulting $0.000500 per call.
+and 10 output tokens. The suite checks the resulting $0.000500 per
+conversation call and $0.000013 per summary.
 Neither offline mode tests model judgment.
 
 ## Live Vertex
@@ -75,12 +76,43 @@ cargo test --locked -p runbook-server --test assistant_eval \
   -- --include-ignored --test-threads=4 --nocapture
 ```
 
-Live mode fixes Vertex to global, claude-opus-5-6, low effort. The example
+Live mode fixes Vertex to global at low effort, with claude-opus-5-6 for
+conversations and claude-haiku-5-5 for page summaries. The example
 allows up to $5 across all cases and repeats. Live mode refuses to start
 without an explicit positive finite maximum. Each call reserves the gateway's
 concurrent upper bound before dispatch. Settlement applies repository
 prices for input, output, cache reads and writes. Uncertain usage holds the
 reservation. Insufficient room fails the case before provider dispatch.
+
+## Page summaries
+
+[Summaries](summaries.rs) seeds ten more cases and asks for each one through
+`POST /v1/orgs/{org}/summaries`. They run with the other cases. To run only
+these, set `ASSISTANT_EVAL_CASE=summaries`, or name some, such as
+`summary-home,summary-injection`. Live, one pass makes ten Haiku calls.
+
+```sh
+DATABASE_URL='postgres://postgres@127.0.0.1:55471/postgres?sslmode=disable' \
+ASSISTANT_EVAL_MODE=vertex ASSISTANT_EVAL_CASE=summaries \
+ASSISTANT_EVAL_VERTEX_PROJECT="${ASSISTANT_EVAL_VERTEX_PROJECT:?set the project ID}" \
+ASSISTANT_EVAL_TOKEN_FILE="${ASSISTANT_EVAL_TOKEN_FILE:?set the token file path}" \
+ASSISTANT_EVAL_MAX_USD=0.50 \
+cargo test --locked -p runbook-server --test assistant_eval \
+  -- --ignored --exact eval --nocapture
+```
+
+Each case prints the whole summary, its cost, tokens, latency and word count,
+then every problem found. The JSONL file also holds the facts the model was
+given. [Checks](summaries/check.rs) look for the key fact, at most 100 words
+(the prompt asks for 40 to 80), no em dash, no IDs, no talk about the facts
+themselves, links only to paths in the facts and the same cost in the answer,
+the ledger and the usage page. They read the summary as the server saved it.
+Links the model invented, which the server removed, are printed. Numbers,
+dates, times, quotes and capitalized names must come from the facts, follow
+from counting them or be listed by the case. A capitalized word that opens a
+sentence is printed for a person to judge. Lowercase inventions and wrong
+causes also need a person.
+Seeded runs finish within seconds, so ignore remarks about short durations.
 
 ## Selecting cases and reading results
 
@@ -113,7 +145,7 @@ The source preservation cases cover four distinct outcomes.
   must remain unchanged. Offline scripts try to save the masked value and
   require the server to refuse it without issuing a confirmation card.
 
-The 44 cases include two multi-turn conversations. `conversation` starts
+The 44 conversation cases include two with several turns. `conversation` starts
 with a graph question, switches to the runner page, edits the original
 draft, confirms it and rereads the saved title. `long-chat` asks eight
 questions in one conversation. The scripted model reports a window with

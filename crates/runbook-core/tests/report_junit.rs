@@ -153,6 +153,8 @@ fn state(store: &MemoryExecutionStore, directory: &MemoryDirectory) -> Execution
 
 fn header(state: &ExecutionState) -> ExecutionView {
     ExecutionView {
+        slack_question_url: None,
+        slack_reply_url: None,
         test_root_id: None,
         expires_at_ms: None,
         overdue_steps: vec![],
@@ -326,11 +328,14 @@ fn summary_with_special_characters_is_escaped_and_stripped() {
     );
 
     let doc = ExecutionDocumentView {
+        outputs: Default::default(),
         slack_feedback: None,
         trace_project: None,
         continuations: vec![],
         continuation_enabled: None,
         header: ExecutionView {
+            slack_question_url: None,
+            slack_reply_url: None,
             test_root_id: None,
             expires_at_ms: None,
             overdue_steps: vec![],
@@ -403,11 +408,14 @@ fn summary_with_special_characters_is_escaped_and_stripped() {
 #[test]
 fn failures_and_skipped_counts_match() {
     let doc = ExecutionDocumentView {
+        outputs: Default::default(),
         slack_feedback: None,
         trace_project: None,
         continuations: vec![],
         continuation_enabled: None,
         header: ExecutionView {
+            slack_question_url: None,
+            slack_reply_url: None,
             test_root_id: None,
             expires_at_ms: None,
             overdue_steps: vec![],
@@ -540,11 +548,14 @@ fn output_order_is_deterministic() {
     outputs.insert("gamma".into(), serde_json::json!([1, 2, 3]));
 
     let doc = ExecutionDocumentView {
+        outputs: Default::default(),
         slack_feedback: None,
         trace_project: None,
         continuations: vec![],
         continuation_enabled: None,
         header: ExecutionView {
+            slack_question_url: None,
+            slack_reply_url: None,
             test_root_id: None,
             expires_at_ms: None,
             overdue_steps: vec![],

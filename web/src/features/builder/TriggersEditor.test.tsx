@@ -208,11 +208,18 @@ it('edits Slack triggers independently of schedules', async () => {
   fireEvent.change(card.getByLabelText('App slug'), { target: { value: 'help' } });
   fireEvent.change(card.getByLabelText('Channel IDs'), { target: { value: 'C1, C2' } });
   await user.click(card.getByLabelText('Allow follow-ups'));
+  await user.click(card.getByLabelText('Mention senders in channel replies'));
   await user.click(screen.getByRole('button', { name: 'Add a schedule' }));
   await user.click(screen.getByRole('button', { name: 'Remove schedule daily' }));
   expect(triggers()).toMatchObject({
     slack: [
-      { app: 'help', channels: ['C1', 'C2'], on: ['direct_message', 'mention'], follow_ups: true },
+      {
+        app: 'help',
+        channels: ['C1', 'C2'],
+        on: ['direct_message', 'mention'],
+        follow_ups: true,
+        mention_sender: true,
+      },
     ],
   });
 });

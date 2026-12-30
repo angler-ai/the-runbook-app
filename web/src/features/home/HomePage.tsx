@@ -33,6 +33,10 @@ import { dataSummary, useRunIdentities } from '../execution/runIdentity';
 import { ProjectSkeleton } from '../context/ProjectGate';
 import { useOrgContext } from '../context/OrgContext';
 import { useDirectoryNames } from '../context/names';
+import { SummarizeButton, SummaryCard } from '../summaries/Summary';
+import { useSummary } from '../summaries/useSummary';
+import type { SummarySubject } from '../summaries/api';
+import { nativeSelectClasses } from '../../ui/primitives/input';
 import { CreateRunbookDialog } from '../editor/CreateRunbookDialog';
 import { editorPermissions } from '../editor/hooks';
 import { useInbox } from '../inbox/hooks';
@@ -101,7 +105,7 @@ export function HomePage({ projectRef, now: nowProp }: { projectRef: string; now
     >
       <GreetingStrip
         name={firstName(me.data?.user?.name)}
-        projectTitle={project.title}
+        project={project}
         now={now}
         canWrite={canWrite}
         canStart={rows.length > 0}
@@ -202,9 +206,10 @@ function CopyCommandButton({
   );
 }
 
+/** The greeting, the page's actions and the summary asked for there. */
 function GreetingStrip({
   name,
-  projectTitle,
+  project,
   now,
   canWrite,
   canStart,
@@ -212,7 +217,7 @@ function GreetingStrip({
   onCreate,
 }: {
   name: string;
-  projectTitle: string;
+  project: { id: string; title: string };
   now: number;
   canWrite: boolean;
   canStart: boolean;
@@ -224,38 +229,66 @@ function GreetingStrip({
     month: 'long',
     day: 'numeric',
   });
+  const several = useOrgContext().projects.length > 1;
+  const [everywhere, setEverywhere] = useState(false);
+  const subject = (all: boolean): SummarySubject =>
+    all ? { kind: 'home' } : { kind: 'project', project_id: project.id };
+  const summary = useSummary(subject(several && everywhere));
   return (
-    <section
-      aria-labelledby="home-greeting"
-      data-slot="home-greeting"
-      className="mb-1 flex min-w-0 flex-col gap-3 md:flex-row md:items-center md:justify-between"
-    >
-      <div className="min-w-0">
-        <h1 id="home-greeting" className="text-xl font-semibold tracking-[-0.02em] text-fg">
-          {greeting(new Date(now))}
-          {name ? `, ${name}` : ''}
-        </h1>
-        <p className="mt-0.5 text-xs text-fg-muted">
-          {date} · {projectTitle}
-        </p>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        {canWrite ? (
-          <Button variant="secondary" onClick={onCreate}>
-            <FilePlus2 aria-hidden="true" />
-            New runbook
+    <>
+      <section
+        aria-labelledby="home-greeting"
+        data-slot="home-greeting"
+        className="mb-1 flex min-w-0 flex-col gap-3 md:flex-row md:items-center md:justify-between"
+      >
+        <div className="min-w-0">
+          <h1 id="home-greeting" className="text-xl font-semibold tracking-[-0.02em] text-fg">
+            {greeting(new Date(now))}
+            {name ? `, ${name}` : ''}
+          </h1>
+          <p className="mt-0.5 text-xs text-fg-muted">
+            {date} · {project.title}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <SummarizeButton state={summary} />
+          {canWrite ? (
+            <Button variant="secondary" onClick={onCreate}>
+              <FilePlus2 aria-hidden="true" />
+              New runbook
+            </Button>
+          ) : null}
+          <CopyCommandButton text={AGENT_SKILL_COMMAND} what="Agent setup command">
+            <Bot aria-hidden="true" />
+            Create with your agent
+          </CopyCommandButton>
+          <Button onClick={onStart} disabled={!canStart}>
+            <Play aria-hidden="true" />
+            Start a run
           </Button>
-        ) : null}
-        <CopyCommandButton text={AGENT_SKILL_COMMAND} what="Agent setup command">
-          <Bot aria-hidden="true" />
-          Create with your agent
-        </CopyCommandButton>
-        <Button onClick={onStart} disabled={!canStart}>
-          <Play aria-hidden="true" />
-          Start a run
-        </Button>
-      </div>
-    </section>
+        </div>
+      </section>
+      <SummaryCard
+        state={summary}
+        scope={
+          several && (
+            <select
+              aria-label="Summary covers"
+              className={cn(nativeSelectClasses, 'w-auto sm:h-7')}
+              value={everywhere ? 'all' : 'project'}
+              onChange={(event) => {
+                const all = event.target.value === 'all';
+                setEverywhere(all);
+                void summary.start({ next: subject(all) });
+              }}
+            >
+              <option value="project">This project</option>
+              <option value="all">All projects</option>
+            </select>
+          )
+        }
+      />
+    </>
   );
 }
 

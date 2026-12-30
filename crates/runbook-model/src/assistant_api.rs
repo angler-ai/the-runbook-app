@@ -2,7 +2,7 @@
 use crate::PublicRoute;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-pub const ROUTES: [PublicRoute; 10] = [
+pub const ROUTES: [PublicRoute; 12] = [
     PublicRoute {
         method: "GET",
         path: "/v1/orgs/{org}/assistant",
@@ -73,9 +73,24 @@ pub const ROUTES: [PublicRoute; 10] = [
         response: Some("AssistantUsage"),
         status: 200,
     },
+    PublicRoute {
+        method: "GET",
+        path: SUMMARIES,
+        request: None,
+        response: Some("SummaryView"),
+        status: 200,
+    },
+    PublicRoute {
+        method: "POST",
+        path: SUMMARIES,
+        request: Some("SummaryRequest"),
+        response: Some("SummaryView"),
+        status: 200,
+    },
 ];
-pub const DESCRIPTIONS: [&str; 10] = [
-    "Read settings. Members see only enabled and model.",
+pub const SUMMARIES: &str = "/v1/orgs/{org}/summaries";
+pub const DESCRIPTIONS: [&str; 12] = [
+    "Read settings. Members see only whether the assistant and summaries are on, and their models.",
     "Update settings as an administrator with recent MFA.",
     "List your private conversations.",
     "Start a private conversation.",
@@ -85,6 +100,8 @@ pub const DESCRIPTIONS: [&str; 10] = [
     "Confirm or dismiss the saved proposal in a browser session.",
     "Stop the running turn.",
     "Read own usage or, for administrators, organization usage by person. Dates are inclusive UTC.",
+    "Read your saved, unexpired summary of a page. Never calls the model.",
+    "Summarize a run, runbook, Home, project or the analytics page for yourself. Returns a saved summary unless refresh is set. Uses the assistant's spending limits.",
 ];
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -107,6 +124,112 @@ pub struct AssistantSettings {
     pub org_month_usd: f64,
     pub user_day_usd: f64,
     pub instructions: String,
+    /// Off when omitted.
+    #[serde(default)]
+    pub summaries: SummarySettings,
+}
+/// Page summaries use the assistant's runner group and spending limits, and
+/// work whether or not the assistant itself is on.
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct SummarySettings {
+    pub enabled: bool,
+    pub profile_id: String,
+    /// The model reported by the runner when the profile was checked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String", default, extend("readOnly" = true))]
+    pub model: Option<String>,
+}
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SummaryStatus {
+    pub enabled: bool,
+    #[schemars(with = "crate::RequiredNullable<String>")]
+    pub model: Option<String>,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SummaryKind {
+    Run,
+    Runbook,
+    Home,
+    Project,
+    Analytics,
+}
+impl SummaryKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Run => "run",
+            Self::Runbook => "runbook",
+            Self::Home => "home",
+            Self::Project => "project",
+            Self::Analytics => "analytics",
+        }
+    }
+}
+/// The analytics page's own query. Several values of one filter match any.
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SummaryFilters {
+    /// First day, YYYY-MM-DD.
+    pub from: String,
+    /// Last day, inclusive.
+    pub to: String,
+    /// IANA time zone. UTC when omitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String", default)]
+    pub tz: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runbook: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runner_group: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub status: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_kind: Vec<String>,
+}
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SummarySubject {
+    pub kind: SummaryKind,
+    /// Required for a run and a runbook.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String", default)]
+    pub id: Option<String>,
+    /// Required for a project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String", default)]
+    pub project_id: Option<String>,
+    /// Required for analytics.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "SummaryFilters", default)]
+    pub filters: Option<SummaryFilters>,
+}
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SummaryRequest {
+    pub subject: SummarySubject,
+    /// Always write a new summary.
+    #[serde(default)]
+    pub refresh: bool,
+}
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SummaryView {
+    /// Markdown.
+    pub text: String,
+    pub created_at_ms: i64,
+    pub expires_at_ms: i64,
+    /// Whether this summary was saved earlier.
+    pub cached: bool,
+    pub model: String,
+    /// What writing this summary cost.
+    pub cost_usd: f64,
+    /// Some page content was left out because of its size.
+    pub truncated: bool,
 }
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AssistantInput {
@@ -167,7 +290,14 @@ pub struct AssistantUsage {
     pub from: String,
     pub to: String,
     pub calls: i64,
+    /// All spend counted against the assistant's limits, summaries included.
     pub cost_usd: f64,
+    /// The calls that wrote summaries.
+    #[serde(default)]
+    pub summary_calls: i64,
+    /// The part of cost_usd spent on summaries.
+    #[serde(default)]
+    pub summaries_usd: f64,
     pub users: Vec<AssistantUserUsage>,
 }
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -175,6 +305,10 @@ pub struct AssistantUserUsage {
     pub user_id: String,
     pub calls: i64,
     pub cost_usd: f64,
+    #[serde(default)]
+    pub summary_calls: i64,
+    #[serde(default)]
+    pub summaries_usd: f64,
 }
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AssistantConversations {
@@ -273,6 +407,7 @@ pub enum AssistantSettingsView {
         enabled: bool,
         #[schemars(with = "crate::RequiredNullable<String>")]
         model: Option<String>,
+        summaries: SummaryStatus,
     },
 }
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -389,6 +524,11 @@ pub enum AssistantEvent {
     Error {
         code: String,
         message: String,
+        /// With `assistant.budget_reached`: the limit that was reached, such as
+        /// `assistant:day`, `assistant:month` or `assistant_user:day`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String", default)]
+        budget: Option<String>,
     },
     End {
         reason: AssistantReason,

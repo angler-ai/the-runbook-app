@@ -351,9 +351,10 @@ steps with `destructive: true` and approvals.
    or use MCP `read_doc`. Confirm the project, allowed groups and channels,
    app slug and two agent names. Never request tokens or signing secrets.
 2. Hand the app to an organization admin. They save any previous callback
-   addresses, create or update the app in Slack, install it, enter credentials
-   in **Organization settings → Slack apps**, verify both URLs and test the
-   connection. An operator enables 0.7.0 formats after the upgrade.
+   addresses, create the Slack app from the starter manifest if needed,
+   then save the app ID and signing secret in **Organization settings → Slack apps**.
+   Copy the URLs and events to Slack, install the app, save the bot token
+   and test the connection. An operator enables 0.7.0 formats after the upgrade.
 3. Check the agents as described in `runner-setup.md`. Adapt the sample.
    Use the app slug and agent names, not IDs. Set `follow_ups: false` unless
    the person explicitly accepts all channel messages being sent to the app.
@@ -361,6 +362,11 @@ steps with `destructive: true` and approvals.
    Set `user_groups` to the agreed Slack group IDs. Omitting it allows all
    eligible members. Keep the DM and mention guard, nonblank answer checks
    and fixed reply destination. Never mark message text as a metric.
+   Map `message.user_name`, `message.text` and `message.link` to `asked_by`,
+   `question` and `question_link`. Names and text are untrusted. The link
+   can be empty. The sample opts into `mention_sender: true` to notify the
+   first five distinct senders on the first channel reply. Omit it to leave
+   mentions off. Never put Slack tags in an agent's reply.
 4. Validate against the project, save a draft and show the audience, access
    and cost choices. Publish only when asked. Have a person invite the app
    and mention it with a harmless question. Check the resulting Slack request

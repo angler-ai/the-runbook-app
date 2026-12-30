@@ -64,9 +64,10 @@ it.skipIf(!hasTestDatabase)('only the gateway can write a capability-bound tool 
     }) } as unknown as Parameters<typeof gatewayResources>[1];
     const route = gatewayResources(pool, verifier).find(({ path }) => path === '/internal/mcp/tool-calls');
     expect(route?.callers).toEqual(['gateway']);
-    const body = { capability: 'fixture', server_id: 'server', tool: 'list', args_redacted: { key: '[REDACTED]' },
+    const body = { capability: 'fixture', server_id: 'server', read_only: true, tool: 'list', args_redacted: { key: '[REDACTED]' },
       args_bytes: 14, result_bytes: 20, duration_ms: 5 };
     expect(await route?.handle({ caller: 'gateway', body, params: {} })).toEqual({ status: 204 });
+    expect((await pool.query('SELECT FROM tool_calls JOIN read_tool_calls USING(id)')).rowCount).toBe(1);
     expect((await pool.query('SELECT step_run_id, runner_id, tool, args_redacted, args_bytes FROM tool_calls')).rows)
       .toEqual([{ step_run_id: 'step', runner_id: 'runner', tool: 'list', args_redacted: body.args_redacted, args_bytes: 14 }]);
     await expect(db.pool('worker').query(`INSERT INTO tool_calls(step_run_id,group_id,runner_id,project_id,agent_id,tool)
@@ -98,12 +99,17 @@ it.skipIf(!hasTestDatabase)('gateway policy uses pinned configuration and live l
     const claims = { destructive: false, network: ['blocked.example'] as string[] | null, connections: ['c'], sub: 'step', runner_id: 'runner', group_id: 'g', project_id: 'p', agent_id: 'a', agent_version: version.id };
     const verifier = { verifyCapability: async () => claims } as unknown as Parameters<typeof gatewayResources>[1];
     const routes = gatewayResources(pool, verifier, 'org');
-    const body = { capability: 'fixture', destructive: true, hosts: ['api.example'] };
+    await db.admin().query(`INSERT INTO slots(id,step_run_id,execution_id,group_id,runner_id,project_id,agent_id,write_risk)
+      VALUES ('slot','step','execution','g','runner','p','a',false)`);
+    const body = { capability: 'fixture', destructive: true, hosts: ['api.example'], tracks_writes: true, requested: undefined as string | undefined };
     const invoke = (path: string) => routes.find((route) => route.path === path)?.handle({ caller: 'gateway', params: {}, body });
     expect((await invoke('/internal/egress/policy'))?.body).toMatchObject({
       destructive: false, credentialLabels: { c: 'destructive' }, layers: [{ 'api.example': 'write' }, { 'api.example': 'write' }, {}],
     });
     expect((await invoke('/internal/mcp/snapshot'))?.body).toMatchObject({ destructive: false, servers: [] });
+    body.requested = 'mcp__erase';
+    const risk = async () => (await pool.query('SELECT write_risk FROM slots')).rows[0].write_risk;
+    expect(await risk()).toBe(false);
     claims.destructive = true;
     claims.network = null;
     expect((await invoke('/internal/egress/policy'))?.body).toMatchObject({
@@ -113,6 +119,7 @@ it.skipIf(!hasTestDatabase)('gateway policy uses pinned configuration and live l
     expect((await invoke('/internal/mcp/snapshot'))?.body).toMatchObject({
       destructive: true, servers: [{ id: 'mcp', tools: [{ label: 'destructive' }] }],
     });
+    expect(await risk()).toBe(true);
     claims.connections = [];
     expect((await invoke('/internal/egress/policy'))?.body).toEqual(expect.objectContaining({ credentialLabels: {} }));
     claims.destructive = false;
@@ -120,6 +127,17 @@ it.skipIf(!hasTestDatabase)('gateway policy uses pinned configuration and live l
     expect((await invoke('/internal/mcp/snapshot'))?.body).toMatchObject({
       destructive: false, servers: [{ id: 'mcp', tools: [{ label: 'read', tool: { name: 'erase' } }] }],
     });
+    // Relabelling a tool cannot retroactively make the original call safe.
+    expect(await risk()).toBe(true);
+    await db.admin().query('UPDATE slots SET write_risk=false');
+    await invoke('/internal/mcp/snapshot');
+    expect(await risk()).toBe(false);
+    const audit = routes.find(route => route.path === '/internal/egress/audit')!;
+    for (const effect of ['read', 'write']) {
+      await audit.handle({caller:'gateway',params:{},body:{ capability:'fixture', credential_id:'c',
+        action:'credential.request_admitted',detail:{host:'api.example',method:'POST',route:'route',effect,fingerprint:'0'.repeat(64)} }});
+      expect(await risk()).toBe(effect !== 'read');
+    }
   } finally {
     await db.drop();
   }

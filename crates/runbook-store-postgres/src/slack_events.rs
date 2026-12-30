@@ -254,7 +254,7 @@ fn message(r: &Row) -> SlackMessage {
         thread_ts: r.get("thread_ts"),
         text: r.get("body"),
         mentioned: r.get("mentioned"),
-        conversation: String::new(),
+        ..Default::default()
     }
 }
 const CLAIM_THREAD: &str = "
@@ -423,7 +423,14 @@ impl PostgresExecutionStore {
     }
     pub async fn purge_slack(&self) -> Result<bool, StoreError> {
         self.transaction(READ_COMMITTED, async |c| {
-            let cutoff = now(c).await? - 30 * 86400000;
+            let at = now(c).await?;
+            let cutoff = at - 30 * 86400000;
+            // Silent messages only need a rate key until their start stops counting.
+            let cleared = c.execute(
+                "UPDATE runbook.slack_message SET rate_key=NULL WHERE seq IN
+                 (SELECT seq FROM runbook.slack_message WHERE rate_key IS NOT NULL AND started_at<=$1 LIMIT 1000)",
+                &[&(at - 3600000)],
+            ).await.map_err(db)?;
             let deleted = c
                 .execute(
                     "DELETE FROM runbook.slack_message WHERE seq IN
@@ -452,7 +459,7 @@ impl PostgresExecutionStore {
             )
             .await
             .map_err(db)?;
-            Ok(deleted < 1000 && feedback < 1000)
+            Ok(deleted < 1000 && feedback < 1000 && cleared < 1000)
         })
         .await
     }
@@ -590,9 +597,10 @@ pub(crate) async fn fence(
     }
     let senders: Vec<&str> = rows.iter().map(|r| r.get(1)).collect();
     if c.query_opt(
-        "SELECT sender FROM runbook.slack_message
-        WHERE app_id=$1 AND sender=ANY($2) AND started_at>$3
-        GROUP BY sender HAVING count(DISTINCT claim_id)>=20 LIMIT 1",
+        "SELECT 1 FROM runbook.slack_message
+        WHERE app_id=$1 AND started_at>$3 AND (sender=ANY($2) OR rate_key IN
+            (SELECT sha256(convert_to($1||'/'||s,'UTF8')) FROM unnest($2::text[]) s))
+        GROUP BY coalesce(rate_key,sha256(convert_to(app_id||'/'||sender,'UTF8'))) HAVING count(DISTINCT claim_id)>=20 LIMIT 1",
         &[&app, &senders, &(at - 3600000)],
     )
     .await

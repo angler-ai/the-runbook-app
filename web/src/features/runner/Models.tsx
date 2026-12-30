@@ -1,8 +1,8 @@
 import {
-  assistantModel,
   assistantProvider,
   recommendedModel,
   effortLabel,
+  type ProfilePreset,
 } from '../assistant/profile';
 import { UsedBy } from './UsedBy';
 import { useState, type ReactNode } from 'react';
@@ -181,7 +181,7 @@ const priceFields = [
 ] as const;
 
 export function Models({
-  assistantPreset,
+  preset,
   status,
   org,
   editable,
@@ -191,7 +191,7 @@ export function Models({
   org: string;
   editable: boolean;
   projects: Project[];
-  assistantPreset?: boolean;
+  preset?: ProfilePreset;
 }) {
   const providers = useRunnerQuery<Items<Provider>>(status, '/providers');
   const profiles = useRunnerQuery<Items<Profile>>(status, '/profiles');
@@ -199,8 +199,8 @@ export function Models({
   const [editor, setEditor] = useState<
     | undefined
     | { kind: 'provider'; item?: Provider }
-    | { kind: 'profile'; item?: Profile; provider?: Provider; assistant?: boolean }
-  >(assistantPreset && editable ? { kind: 'profile', assistant: true } : undefined);
+    | { kind: 'profile'; item?: Profile; provider?: Provider; preset?: ProfilePreset }
+  >(preset && editable ? { kind: 'profile', preset } : undefined);
   const { root, scoped } = useRunnerRoot();
   // Several runners: the providers (and their profiles) of this runner's kind.
   const options = (providers.data?.items ?? []).filter(
@@ -404,8 +404,8 @@ export function Models({
               <DialogDescription>
                 {editor.kind === 'provider'
                   ? 'Set up an endpoint and token prices for budgeting.'
-                  : editor.assistant
-                    ? 'Choose a provider and model for the assistant.'
+                  : editor.preset
+                    ? `Choose a provider and model for ${editor.preset.purpose}.`
                     : 'Choose a provider and model for your agents.'}
               </DialogDescription>
             </DialogHeader>
@@ -419,16 +419,16 @@ export function Models({
                 close={() => setEditor(undefined)}
                 onCreated={(provider) => setEditor({ kind: 'profile', provider })}
               />
-            ) : editor.assistant && (providers.isPending || credentials.isPending) ? (
+            ) : editor.preset && (providers.isPending || credentials.isPending) ? (
               <p role="status">Loading providers…</p>
             ) : (
               <ProfileForm
-                assistant={editor.assistant}
+                preset={editor.preset}
                 initial={editor.item}
                 status={status}
                 projects={projects}
                 providers={
-                  editor.assistant
+                  editor.preset
                     ? options.filter((provider) =>
                         assistantProvider(
                           provider,
@@ -998,7 +998,7 @@ function ProviderForm({
 }
 
 function ProfileForm({
-  assistant,
+  preset,
   initial,
   status,
   projects,
@@ -1006,7 +1006,7 @@ function ProfileForm({
   suggested,
   close,
 }: {
-  assistant?: boolean;
+  preset?: ProfilePreset;
   initial?: Profile;
   status: RunnerStatus;
   projects: Project[];
@@ -1014,15 +1014,17 @@ function ProfileForm({
   suggested?: Provider;
   close(): void;
 }) {
-  const preset = assistant
-    ? providers.find((p) => p.models.some((m) => recommendedModel(m.id)))
+  const recommended = preset
+    ? providers.find((p) => p.models.some((m) => recommendedModel(m.id, preset)))
     : undefined;
   const [providerId, setProvider] = useState(
-    initial?.provider_id ?? suggested?.id ?? preset?.id ?? '',
+    initial?.provider_id ?? suggested?.id ?? recommended?.id ?? '',
   );
   const provider = providers.find((item) => item.id === providerId);
-  const model = assistant ? provider?.models.find((m) => recommendedModel(m.id))?.id : undefined;
-  const sharing: Share | undefined = assistant
+  const model = preset
+    ? provider?.models.find((m) => recommendedModel(m.id, preset))?.id
+    : undefined;
+  const sharing: Share | undefined = preset
     ? { projects: 'all' }
     : (initial?.sharing ?? suggested?.sharing);
   return (
@@ -1068,11 +1070,7 @@ function ProfileForm({
       }}
     >
       <Field label="Profile name">
-        <Input
-          name="name"
-          defaultValue={assistant ? 'Assistant' : initial?.name}
-          placeholder="fast"
-        />
+        <Input name="name" defaultValue={preset?.name ?? initial?.name} placeholder="fast" />
       </Field>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Provider">
@@ -1095,17 +1093,17 @@ function ProfileForm({
             name="model"
             className={selectClasses}
             defaultValue={
-              assistant
-                ? (model ?? assistantModel)
+              preset
+                ? (model ?? preset.model)
                 : (initial?.model ??
                   (suggested?.id === providerId ? suggested.models[0]?.id : '') ??
                   '')
             }
           >
             <option value="">Choose model</option>
-            {assistant && !model && (
-              <option value={assistantModel} disabled>
-                {assistantModel}
+            {preset && !model && (
+              <option value={preset.model} disabled>
+                {preset.model}
               </option>
             )}
             {provider?.models.map((item) => (
@@ -1119,7 +1117,7 @@ function ProfileForm({
           <select
             name="effort"
             className={selectClasses}
-            defaultValue={assistant ? 'low' : String(initial?.options?.effort ?? '')}
+            defaultValue={preset ? 'low' : String(initial?.options?.effort ?? '')}
           >
             <option value="">Provider default</option>
             <option value="low">Low</option>
@@ -1145,9 +1143,9 @@ function ProfileForm({
           />
         </Field>
       </details>
-      {assistant && !model && (
+      {preset && !model && (
         <p className="text-sm text-fg-muted">
-          Add {assistantModel} and its prices to a provider shared with every project, then reopen
+          Add {preset.model} and its prices to a provider shared with every project, then reopen
           this form.
         </p>
       )}

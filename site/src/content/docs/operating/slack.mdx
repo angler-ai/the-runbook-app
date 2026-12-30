@@ -141,17 +141,25 @@ The server needs `RUNBOOK_WEBHOOK_SECRET_KEY` (32 bytes, base64 encoded)
 to encrypt credentials. Upgrade all servers and apply the database migrations
 before setting `RUNBOOK_ENABLE_V07_FORMATS=1` to allow Slack trigger publication.
 
+Wait until all servers run 0.8.1 before saving an app without a bot token or
+publishing a trigger with `mention_sender: true`, `message.user_name` or
+`message.link`. On rollback, 0.8.0 leaves unfinished apps disabled and cannot
+open runs pinned to versions that use those fields.
+
 1. Choose **Add app**. Enter a name and a stable slug for use in
    `spec.triggers.slack[].app`. Choose whether to allow follow-ups.
-2. For an existing app, choose **I already have a Slack app** and **Show settings** (see below). For a new app, choose **Show manifest** and copy it. In Slack, create an app from the
-   manifest and install it in the intended workspace.
-3. Enter the Slack app ID, Bot User OAuth Token and signing secret. Choose
-   the projects allowed to publish triggers. All projects includes future
-   projects. Keep contact redaction on to remove email addresses and formatted
-   phone numbers from replies.
-4. Save and choose **Test connection**. The test checks the bot identity,
-   lists missing permissions and reports whether an event has ever arrived.
-   The last event time appears beside the workspace.
+2. For a new app, choose **Show manifest** and create the Slack app from
+   that manifest. It has no callback URLs. For an existing app, save the old
+   addresses first, then choose **I already have a Slack app → Show settings**.
+3. Enter the app ID and signing secret from **Basic Information** in Slack.
+   Choose the projects allowed to publish triggers and save. You can leave
+   the bot token blank until installation.
+4. Copy the URLs shown after saving into Slack and add the bot events,
+   permissions and agent view [listed below](#i-already-have-a-slack-app).
+   **Manifest** reopens these settings. Slack checks the events URL immediately.
+5. Install the app or reinstall if prompted. Choose **Edit**, enter the Bot User
+   OAuth Token from **OAuth & Permissions** and save. **Test connection** checks
+   the bot identity, lists missing permissions and reports event delivery.
 
 With follow-ups enabled, Slack sends **every message in every public and
 private channel the app joins**, including messages that do not mention
@@ -183,9 +191,10 @@ features, permissions and subscriptions omitted from the replacement.
 
 ### Verify event delivery
 
-Save the token and signing secret in The Runbook before Slack verifies
-the request URL. If Slack already tried to verify it, retry verification
-after saving. When this app also handles server-wide approvals, keep the
+An app marked **Setup not finished** can verify a signed URL challenge.
+It rejects events and interactions and cannot be used by triggers until you
+save a verified bot token. If verification fails, check the signing secret
+and retry after saving. When this app also handles server-wide approvals, keep the
 signing secret in both places up to date. Existing approval buttons use the
 same permission checks at the new interactivity URL.
 
@@ -200,7 +209,7 @@ per person per hour and [60 follow-up runs per thread per day](/operating/limits
 A batch of messages counts as one run. At the start of a run the trigger can read up to
 20 earlier messages (32 KiB total).
 The queue clears message text when a run starts or the message is dropped.
-Inputs copied into a run remain subject to project retention.
+Answered runs keep their inputs under the project retention policy.
 
 Use **Pause** in the runbook's triggers to stop new starts. Resume skips
 missed messages. Archiving releases the route. Restore requires an enabled
@@ -221,7 +230,31 @@ the app posts one waiting notice and clears its indicator. The request
 still runs when its turn comes. A successful run with no answer posts a
 short notice for mentions and direct messages. Other empty replies stay silent.
 
-Answers go to the original thread, in order. The server removes likely
+In 0.8.1, cleanup removes a successful unmentioned follow-up only if the
+agent stayed silent and showed no working indicator. It removes the run,
+question, thread context, outputs and live runner transcript and tool records.
+Usage and cost totals stay. The audit log records the run ID only.
+
+Approvals, human steps, decisions, comments, child runs, writes, write receipts
+and calls with unknown effects keep the run. Read-only calls, local commands
+and receiving a credential alone do not. Mentions, direct messages, failures,
+cancellations and posted replies follow normal retention.
+
+Follow-ups on the Anthropic Runner are always kept. It can write without
+passing The Runbook's gateway, so cleanup cannot tell that it only read.
+
+If the runner has started archiving, its copy follows normal retention.
+The server retries for up to 23 hours, then keeps the run. An older runner
+also keeps it. Rolling back to 0.8.0 pauses queued cleanup. The deadline
+still applies when you upgrade again.
+
+This cleanup leaves Slack and provider history alone.
+
+Answers go to the original thread, in order. Set `mention_sender: true`
+on the trigger to notify up to five senders on the first channel reply.
+Agent text cannot trigger mentions. Run details include `slack_question_url`
+and `slack_reply_url` when available, including in `run get --json` and
+`get_execution`. The server removes likely
 email addresses and formatted phone numbers by default. It keeps
 unformatted 10-digit numbers. Review the app's redaction
 setting before sharing sensitive information. Pattern matching cannot

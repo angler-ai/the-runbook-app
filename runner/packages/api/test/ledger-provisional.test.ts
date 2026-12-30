@@ -88,6 +88,19 @@ describe.skipIf(!hasTestDatabase)('provisional model charges (Postgres)', () => 
       .toEqual([{ input_tokens: '40', cost_usd: '0.250000' }]);
   });
 
+  it.each([['native', false], ['anthropic', null]] as const)('starts a %s slot with write risk %s', async (kind, risk) => {
+    const pool = db.pool('scheduler');
+    const ctx = context('risk-' + kind);
+    await db.admin().query('INSERT INTO groups(group_id, name, kind) VALUES ($1, $1, $2)', [ctx.groupId, kind]);
+    const now = new Date();
+    const slot = await admit(pool, {
+      step_run_id: ctx.stepId, execution_id: ctx.runId, project_id: ctx.projectId,
+      agent_id: ctx.agentId, ready_at: now.toISOString(), max_cost_usd: 1,
+    }, ctx, { org: 20, group: null, project: null, agent: 5, runner: 1 }, new Date(now.getTime() + 600_000), now);
+    if (!slot || !('slot_id' in slot)) throw new Error('admission failed');
+    expect((await pool.query('SELECT write_risk FROM slots WHERE id = $1', [slot.slot_id])).rows).toEqual([{ write_risk: risk }]);
+  });
+
   it('replaces the hold a closed slot charged with the call\'s own measured settlement and sends the core a correction', async () => {
     const pool = db.pool('scheduler');
     const ctx = context('late-settle', { step: 1 });

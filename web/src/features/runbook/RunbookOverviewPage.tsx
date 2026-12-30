@@ -27,6 +27,8 @@ import {
   type RunbookView,
 } from '../editor/hooks';
 import { MetricsTab } from '../metrics/MetricsTab';
+import { SummarizeButton, SummaryCard } from '../summaries/Summary';
+import { useSummary, type SummaryState } from '../summaries/useSummary';
 import { RunbookRuns } from '../executions/RunbookRuns';
 import { parseExecutionSearch, toExecutionSearch } from '../executions/filters';
 import { VersionsPage } from '../runbooks/VersionsPage';
@@ -232,6 +234,7 @@ function Overview({
   const catalog = useRunbooks(projectId);
   const [startOpen, setStartOpen] = useState(false);
   const tab = overviewTab(search);
+  const summary = useSummary({ kind: 'runbook', id: runbookId });
 
   if (runbook.isError) {
     const error = runbook.error;
@@ -271,7 +274,9 @@ function Overview({
         canPublish={canPublish}
         canWrite={canWrite}
         onStart={() => setStartOpen(true)}
+        summary={summary}
       />
+      <SummaryCard state={summary} className="mb-5" />
       {!row.archived && (
         <TriggersPanel
           showActivity
@@ -402,6 +407,7 @@ function OverviewHeader({
   canPublish,
   canWrite,
   onStart,
+  summary,
 }: {
   row: RunbookView;
   source: string | undefined;
@@ -410,6 +416,7 @@ function OverviewHeader({
   canPublish: boolean;
   canWrite: boolean;
   onStart(): void;
+  summary: SummaryState;
 }) {
   const names = useDirectoryNames();
   const owners = useMemo(() => ownersOf(source), [source]);
@@ -505,6 +512,7 @@ function OverviewHeader({
               {canWrite && !row.archived ? 'Edit' : 'Open editor'}
             </Link>
           </Button>
+          <SummarizeButton state={summary} className="max-sm:order-last" />
           {projectId && (
             <LifecycleActions
               canWrite={canWrite}

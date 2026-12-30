@@ -14,11 +14,12 @@ const COLUMNS: &str = "id,org_id,slug,name,team_id,api_app_id,bot_user_id,
 const INSERT_APP: &str =
     "INSERT INTO runbook.slack_app (id,org_id,slug,name,team_id,api_app_id,bot_user_id,
      projects,redact_contacts,follow_ups,disabled,sealed_token,sealed_signing)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)";
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,coalesce($12,''),$13)";
 const UPDATE_APP: &str = "UPDATE runbook.slack_app SET name=$4,projects=$8,redact_contacts=$9,
-    follow_ups=$10,disabled=$11,
+    follow_ups=$10,disabled=$11,team_id=$5,bot_user_id=$7,
     sealed_token=coalesce($12,sealed_token),sealed_signing=coalesce($13,sealed_signing)
-    WHERE id=$1 AND org_id=$2 AND slug=$3 AND team_id=$5 AND api_app_id=$6 AND bot_user_id=$7";
+    WHERE id=$1 AND org_id=$2 AND slug=$3 AND api_app_id=$6
+      AND ((team_id=$5 AND bot_user_id=$7) OR (team_id='' AND bot_user_id='' AND $12::text IS NOT NULL))";
 
 async fn audit_app(
     c: &Client,
@@ -122,6 +123,9 @@ impl SlackAppStore for PostgresExecutionStore {
         app: &SlackAppRecord,
         event: runbook_core::slack_events::Incoming,
     ) -> Result<bool, StoreError> {
+        if app.disabled || app.bot_user_id.is_empty() {
+            return Ok(false);
+        }
         if self.scope.org_id != app.org_id {
             return Err(StoreError::NotFound);
         }
@@ -184,7 +188,13 @@ impl SlackAppStore for PostgresExecutionStore {
         if self.scope.org_id != a.org_id {
             return Err(StoreError::NotFound);
         }
-        if create && (token.is_none() || signing.is_none()) {
+        // Empty identity and token are reserved for the disabled setup
+        // state. Only a verified token can bind the workspace on update.
+        let pending = a.bot_user_id.is_empty();
+        if pending != a.team_id.is_empty()
+            || (pending && (!a.disabled || token.is_some()))
+            || (create && (signing.is_none() || (!pending && token.is_none())))
+        {
             return Err(StoreError::InvalidBatch("slack_app.credentials_required"));
         }
         self.transaction(READ_COMMITTED, async |c| {

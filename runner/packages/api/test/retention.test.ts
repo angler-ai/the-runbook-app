@@ -1,3 +1,4 @@
+import { purgeSilent, silentPath, silentRequest } from '../src/retention/silent.ts';
 import { randomUUID } from 'node:crypto';
 import { beginCall, reserveCall, settleCall, lookupCall } from '../src/ledger/assistant.ts';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
@@ -128,6 +129,115 @@ describe.skipIf(!hasTestDatabase)('runner retention (Postgres)', () => {
     return (target: string, claims = user) => handle({ method: 'GET', target, claims, body: undefined });
   }
 
+  async function silentSlot() {
+    await db.admin().query(`
+      INSERT INTO slots(id, step_run_id, execution_id, group_id, runner_id, project_id, agent_id, created_at, released_at, write_risk)
+      VALUES ('id','step','exe','group','runner','project','agent',$1,$1,false)`, [old]);
+  }
+  const purge = () => purgeSilent(db.pool('api'), 'project', 'exe', config.liveDays);
+
+  it('requires an internal assertion for this installation and project', async () => {
+    await silentSlot();
+    await addTranscript();
+    const api = db.pool('api');
+    const claims: UserAssertionClaims = { ...user, user_id: 'system:slack-retention', principal: 'agent', scopes: [],
+      htm: 'POST', htu: silentPath };
+    const request = { method: 'POST', target: silentPath, body: { project_id: 'project', execution_id: 'exe' },
+      assertion: { token: 'verified', rawBody: Buffer.alloc(0) }, claims };
+    for (const invalid of [{ ...request, claims: user }, { ...request, claims: { ...claims, org_id: 'other' } },
+      { ...request, claims: { ...claims, user_id: 'agent' } }]) {
+      await expect(silentRequest(api, org, 30, invalid)).rejects.toMatchObject({ status: 403 });
+    }
+    expect(await purgeSilent(api, 'other', 'exe', 30)).toBe('busy');
+    expect((await api.query('SELECT 1 FROM transcripts')).rowCount).toBe(1);
+    expect(await silentRequest(api, org, 30, request)).toEqual({ body: { result: 'purged' } });
+  });
+
+  it('keeps the archiver out when a purge wins the lock first', async () => {
+    await silentSlot();
+    await addTranscript();
+    const blocker = await db.admin().connect();
+    await blocker.query('BEGIN');
+    await blocker.query('LOCK TABLE transcripts IN ROW EXCLUSIVE MODE');
+    const removing = purge();
+    try {
+      await vi.waitFor(async () => {
+        const lock = await db.admin().query(`SELECT FROM pg_locks WHERE locktype='advisory' AND objid=$1
+          AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND granted`, [retentionLeaderLock]);
+        expect(lock.rowCount).toBe(1);
+      });
+      expect(await runRetention(db.pool('api'), store, org, config, now)).toBe(0);
+      expect((await db.admin().query('SELECT FROM runner_archive_days')).rowCount).toBe(0);
+    } finally {
+      await blocker.query('ROLLBACK');
+      blocker.release();
+    }
+    expect(await removing).toBe('purged');
+  });
+
+  it('keeps slots admitted by a version without write tracking', async () => {
+    await db.admin().query(`
+      INSERT INTO slots(id, step_run_id, execution_id, group_id, runner_id, project_id, agent_id, released_at)
+      VALUES ('id','step','exe','group','runner','project','agent',$1)`, [old]);
+    await addTranscript();
+    expect(await purge()).toBe('kept');
+  });
+
+  it('keeps a dispatched write even when the gateway lost the result', async () => {
+    await silentSlot();
+    await addTranscript();
+    await db.pool('api').query("SELECT mark_step_write_risk('step')");
+    expect(await purge()).toBe('kept');
+    expect((await db.admin().query('SELECT FROM transcripts')).rowCount).toBe(1);
+  });
+
+  it('keeps unlabelled calls without losing their transcript', async () => {
+    await silentSlot();
+    await addTranscript();
+    await addTool();
+    expect(await purge()).toBe('kept');
+    expect((await db.admin().query('SELECT FROM transcripts')).rowCount).toBe(1);
+  });
+
+  it('does not mistake a release or local shell for a write', async () => {
+    await silentSlot();
+    await addTranscript();
+    await db.admin().query(`INSERT INTO releases (id,step_run_id,credential_id,field,credential_version,delivery,status,expires_at)
+      VALUES ('id','step','conn','token',1,'proxy','expired',$1)`, [old]);
+    expect(await purge()).toBe('purged');
+  });
+
+  it('purges live silent detail once, rejects late text, and archives the settled usage unchanged', async () => {
+    await silentSlot();
+    await addTranscript();
+    await addTool();
+    const admin = db.admin();
+    await admin.query('INSERT INTO read_tool_calls SELECT id FROM tool_calls');
+    await admin.query(`INSERT INTO ledger_reservations
+      (id, step_run_id, group_id, runner_id, bucket_ids, kind, amount_usd, status, settled_at, created_at, usage_pending)
+      VALUES ('hold','step','group','runner','[]','model','1','settled',$1,$1,true)`, [old]);
+    await admin.query(`INSERT INTO usage_events (step_run_id, group_id, runner_id, project_id, agent_id, kind, reservation_id, created_at)
+      VALUES ('step','group','runner','project','agent','model','hold',$1)`, [old]);
+    expect(await purge()).toBe('busy');
+    await admin.query("UPDATE ledger_reservations SET usage_pending=false");
+    await admin.query(`INSERT INTO budget_event_outbox(id,group_id,runner_id,kind,data)
+      VALUES ('adjustment','group','runner','runner.cost_adjustment','{"step_run_id":"step"}')`);
+    expect(await purge()).toBe('busy');
+    await admin.query('DELETE FROM budget_event_outbox');
+    expect(await purge()).toBe('purged');
+    expect(await purge()).toBe('purged');
+    await addTranscript();
+    await addTool();
+    for (const table of ['transcripts','tool_calls']) expect((await admin.query('SELECT * FROM '+table)).rows).toEqual([]);
+    for (const { name } of (await admin.query("SELECT quote_ident(tablename) AS name FROM pg_tables WHERE schemaname='public'")).rows) {
+      const detail = await admin.query(`SELECT FROM ${name} t WHERE to_jsonb(t)::text LIKE '%redacted entry%'`);
+      expect(detail.rowCount, name).toBe(0);
+    }
+    expect((await admin.query('SELECT amount_usd::float AS cost FROM ledger_reservations')).rows).toEqual([{ cost: 1 }]);
+    expect(await runRetention(db.pool('api'), store, org, config, now)).toBe(1);
+    expect(await purge()).toBe('archived');
+  });
+
   it('archives all five detail tables into one verified daily file, then deletes hot rows and preserves audit', async () => {
     const admin = db.admin();
     await addTranscript();
@@ -163,6 +273,7 @@ describe.skipIf(!hasTestDatabase)('runner retention (Postgres)', () => {
 
   it('keeps admitting and holding budget while an archive upload stalls, and archives while the ledger is busy', async () => {
     await addTranscript();
+    await silentSlot();
     let unstall!: () => void;
     let uploading!: () => void;
     const started = new Promise<void>((resolve) => { uploading = resolve; });
@@ -174,6 +285,7 @@ describe.skipIf(!hasTestDatabase)('runner retention (Postgres)', () => {
     } };
     const archival = runRetention(db.pool('api'), stalled, org, config, now);
     await started;
+    try { expect(await purge()).toBe('archived'); } catch (error) { unstall(); await archival; throw error; }
     const scheduler = db.pool('scheduler');
     // A second connection: the retention leader holds its session lock throughout the upload.
     expect((await scheduler.query('SELECT pg_try_advisory_xact_lock($1) AS free', [retentionLeaderLock])).rows)
@@ -202,6 +314,7 @@ describe.skipIf(!hasTestDatabase)('runner retention (Postgres)', () => {
 
   it('retries a crash after publish across midnight without losing or duplicating detail', async () => {
     await addTranscript();
+    await silentSlot();
     const crash = { ...store, get: async () => { throw new Error('lost connection after publish'); } };
     const pool = db.pool('api');
     await expect(runRetention(pool, crash, org, config, now)).rejects.toThrow('lost connection after publish');
@@ -209,7 +322,10 @@ describe.skipIf(!hasTestDatabase)('runner retention (Postgres)', () => {
     expect((await admin.query('SELECT 1 FROM transcripts')).rowCount).toBe(1);
     expect((await admin.query('SELECT 1 FROM runner_archive_steps')).rowCount).toBe(0);
     await waitForRetentionLeaderToExit(pool);
+    expect(await purge()).toBe('archived');
+    expect((await admin.query('SELECT 1 FROM transcripts')).rowCount).toBe(1);
     expect(await runRetention(pool, store, org, config, tomorrow)).toBe(1);
+    expect(await purge()).toBe('archived');
     expect(await runRetention(pool, store, org, config, tomorrow)).toBe(0);
     const files = await readdir(join(dir, sha256(org)));
     expect(files).toHaveLength(1);

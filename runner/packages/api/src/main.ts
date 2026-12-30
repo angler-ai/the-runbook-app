@@ -1,3 +1,4 @@
+import { silentPath, silentRequest } from './retention/silent.ts';
 import { assistantLedger, recoverCalls } from './ledger/assistant.ts';
 import { assistantRequest } from './resources/assistant.ts';
 import { sweepConfig } from './resources/config-retention.ts';
@@ -93,8 +94,10 @@ export async function main(): Promise<void> {
     return previousSync;
   };
   const resources = publicResources(db, config, sync, directory, { store, orgId, archiveDays: retention.archiveDays }, true);
-  const server = createApiServer(assertion, request => request.target.startsWith('/runner/v1/assistant/')
-    ? assistantRequest(ledger,config,request) : resources(request),
+  const server = createApiServer(assertion, request => {
+    if (request.target === silentPath) return silentRequest(db, orgId, retention.liveDays, request);
+    return request.target.startsWith('/runner/v1/assistant/') ? assistantRequest(ledger, config, request) : resources(request);
+  },
     config.coreWebhookSecret ? webhook : undefined, async () =>
       (await schedule.metrics()) + (await loadUsageMetrics(db)), config.metricsToken);
   const internalServer = http.createServer((req, res) => {

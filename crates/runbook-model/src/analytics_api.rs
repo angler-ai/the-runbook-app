@@ -238,6 +238,9 @@ pub struct AnalyticsPeriod {
     pub compute_usd: f64,
     #[serde(default)]
     pub assistant_usd: f64,
+    /// Page summaries. Included in total_usd, not in assistant_usd or model_usd.
+    #[serde(default)]
+    pub summaries_usd: f64,
     pub total_usd: f64,
     pub cost_per_run_usd: Option<f64>,
     pub input_tokens: u64,
@@ -265,6 +268,9 @@ pub struct AnalyticsPoint {
     pub compute_usd: f64,
     #[serde(default)]
     pub assistant_usd: f64,
+    /// Page summaries. Included in total_usd, not in assistant_usd or model_usd.
+    #[serde(default)]
+    pub summaries_usd: f64,
     pub total_usd: f64,
 }
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -292,6 +298,9 @@ pub struct AnalyticsItem {
     pub compute_usd: f64,
     #[serde(default)]
     pub assistant_usd: f64,
+    /// Page summaries. Included in total_usd, not in assistant_usd or model_usd.
+    #[serde(default)]
+    pub summaries_usd: f64,
     pub total_usd: f64,
     pub cost_per_run_usd: Option<f64>,
     pub share: f64,

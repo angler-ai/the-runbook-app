@@ -109,19 +109,24 @@ impl Live {
             key,
             fake,
         };
-        let resp = live
-            .request("check", Some(&json!({"profile_id":"p","group_id":"eval"})))
-            .await
-            .expect("Vertex profile unavailable");
-        let check: Value = serde_json::from_str(&resp).unwrap();
-        assert!(
-            check["ok"] == true
-                && check["model"] == "claude-opus-5-6"
-                && check["provider"] == "vertex"
-                && check["effort"] == "low"
-                && check["context_window"].as_u64().is_some_and(|v| v > 0)
-                && check["max_output_tokens"].as_u64().is_some_and(|v| v > 0)
-        );
+        for (profile, model) in [("p", "claude-opus-5-6"), ("s", "claude-haiku-5-5")] {
+            let resp = live
+                .request(
+                    "check",
+                    Some(&json!({"profile_id":profile,"group_id":"eval"})),
+                )
+                .await
+                .expect("Vertex profile unavailable");
+            let check: Value = serde_json::from_str(&resp).unwrap();
+            assert!(
+                check["ok"] == true
+                    && check["model"] == model
+                    && check["provider"] == "vertex"
+                    && check["effort"] == "low"
+                    && check["context_window"].as_u64().is_some_and(|v| v > 0)
+                    && check["max_output_tokens"].as_u64().is_some_and(|v| v > 0)
+            );
+        }
         Some(live)
     }
 

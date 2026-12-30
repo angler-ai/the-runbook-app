@@ -31,6 +31,7 @@ pub mod signing;
 pub mod slack_cards;
 mod slack_http;
 pub mod slack_replies;
+pub mod slack_silent;
 pub mod slack_starts;
 mod telemetry;
 pub mod web_assets;

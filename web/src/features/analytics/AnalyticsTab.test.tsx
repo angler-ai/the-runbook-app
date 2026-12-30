@@ -770,7 +770,8 @@ test('shows assistant costs without assigning them to a project or a run', async
             label: '',
             runs: 0,
             assistant_usd: 0.34,
-            total_usd: 0.34,
+            summaries_usd: 0.12,
+            total_usd: 0.46,
             model_usd: 0,
             share: 1,
           },
@@ -781,6 +782,59 @@ test('shows assistant costs without assigning them to a project or a run', async
   const table = await screen.findByRole('table', { name: 'Cost by project' });
   expect(within(table).getByText('No project')).toBeVisible();
   expect(within(table).getByText('Assistant')).toBeInTheDocument();
-  expect(within(table).getAllByText('$0.34')).toHaveLength(2);
+  expect(within(table).getByText('Summaries')).toBeInTheDocument();
+  for (const cost of ['$0.34', '$0.12', '$0.46'])
+    expect(within(table).getByText(cost)).toBeInTheDocument();
   expect(within(table).queryByRole('button', { name: 'No project' })).toBeNull();
+});
+
+test('summarizes the chosen filters and drops the summary when they change', async () => {
+  const asked: unknown[] = [];
+  const { router } = openPage(path + '&range=7&project=' + PROJECT);
+  server.use(
+    http.get('*/v1/orgs/:org/assistant', () =>
+      HttpResponse.json({ enabled: false, model: null, summaries: { enabled: true, model: 'm' } }),
+    ),
+    http.get('*/v1/orgs/:org/summaries', ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      expect(query.get('kind')).toBe('analytics');
+      expect(query.getAll('project')).toEqual([PROJECT]);
+      return HttpResponse.json({ status: 404 }, { status: 404 });
+    }),
+    http.post('*/v1/orgs/:org/summaries', async ({ request }) => {
+      asked.push(await request.json());
+      return HttpResponse.json({
+        text: 'Costs doubled.',
+        created_at_ms: Date.now(),
+        expires_at_ms: Date.now() + 900_000,
+        cached: false,
+        model: 'm',
+        cost_usd: 0,
+        truncated: false,
+      });
+    }),
+  );
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Summarize' }));
+  expect(await screen.findByText('Costs doubled.')).toBeVisible();
+  expect(asked).toEqual([
+    {
+      refresh: false,
+      subject: {
+        kind: 'analytics',
+        filters: {
+          ...dateRange(7),
+          project: [PROJECT],
+          tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        },
+      },
+    },
+  ]);
+  // The view is not part of the subject. The period is.
+  await user.click(screen.getByRole('tab', { name: 'Costs' }));
+  expect(screen.getByText('Costs doubled.')).toBeVisible();
+  await user.selectOptions(screen.getByLabelText('Date range'), '30');
+  expect(router.state.location.search).toMatchObject({ range: 30 });
+  expect(screen.queryByText('Costs doubled.')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Summarize' })).toBeVisible();
 });

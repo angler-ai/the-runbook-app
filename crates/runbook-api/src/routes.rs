@@ -155,6 +155,20 @@ pub const MANIFEST: &[Route] = &[
     ),
     api(
         "GET",
+        runbook_model::assistant_api::SUMMARIES,
+        Area::Assistant,
+        Kind::Public,
+        Mfa::Standard("Private summary of a page the caller can already read"),
+    ),
+    api(
+        "POST",
+        runbook_model::assistant_api::SUMMARIES,
+        Area::Assistant,
+        Kind::Public,
+        Mfa::Standard("Private summary of a page the caller can already read"),
+    ),
+    api(
+        "GET",
         "/v1/runner-installs/{ri}/function-invocations",
         Area::Runners,
         Kind::Public,

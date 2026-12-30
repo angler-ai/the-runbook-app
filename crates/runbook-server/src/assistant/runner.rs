@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 pub enum Endpoint<'a> {
     Check,
     Stream(&'a str),
+    /// One model call for a page summary, under that summary's lease.
+    Summary(&'a str),
     Lookup(&'a str),
 }
 pub async fn request(
@@ -31,7 +33,9 @@ pub async fn request(
     let (method, path) = match endpoint {
         Endpoint::Lookup(id) => ("GET", format!("/runner/v1/assistant/calls/{id}")),
         Endpoint::Check => ("POST", "/runner/v1/assistant/check".into()),
-        Endpoint::Stream(_) => ("POST", "/runner/v1/assistant/stream".into()),
+        Endpoint::Stream(_) | Endpoint::Summary(_) => {
+            ("POST", "/runner/v1/assistant/stream".into())
+        }
     };
     let url = format!("{}{path}", record.url.trim_end_matches('/'));
     let config = b.runner.clone();
@@ -85,9 +89,12 @@ pub async fn request(
     };
     let assertion = sign_user(b, &claims).await.map_err(|_| UNAVAILABLE)?;
     // DNS and signing can take time. Recheck the turn after both complete.
-    if let Endpoint::Stream(lease) = endpoint
-        && !s.live(lease).await?
-    {
+    let live = match endpoint {
+        Endpoint::Stream(lease) => s.live(lease).await?,
+        Endpoint::Summary(lease) => s.summary_live(lease).await?,
+        Endpoint::Check | Endpoint::Lookup(_) => true,
+    };
+    if !live {
         return Err(MISSING);
     }
     let response = client
@@ -103,7 +110,7 @@ pub async fn request(
         .header("content-type", "application/json")
         .header(
             "accept",
-            if matches!(endpoint, Endpoint::Stream(_)) {
+            if matches!(endpoint, Endpoint::Stream(_) | Endpoint::Summary(_)) {
                 "text/event-stream"
             } else {
                 "application/json"
@@ -291,6 +298,18 @@ pub struct Progress {
     pub text: String,
     pub model: Option<String>,
     pub turn_usd: f64,
+    /// The spending limit a refused call reached, as the runner names it.
+    pub budget: Option<String>,
+}
+/// A limit that allows nothing refuses every call before it is recorded.
+pub fn closed_limit(settings: &AssistantSettings) -> Option<&'static str> {
+    [
+        (settings.user_day_usd, "assistant_user:day"),
+        (settings.org_day_usd, "assistant:day"),
+        (settings.org_month_usd, "assistant:month"),
+    ]
+    .into_iter()
+    .find_map(|(usd, limit)| (usd < 0.000001).then_some(limit))
 }
 pub struct Reply {
     pub usage: Option<assistant::ContextUsage>,
@@ -300,7 +319,7 @@ pub struct Reply {
 }
 pub async fn read(
     mut response: reqwest::Response,
-    tx: &Frames,
+    tx: Option<&Frames>,
     s: &Store,
     id: &str,
     request_bytes: u64,
@@ -351,7 +370,9 @@ pub async fn read(
                         match parts.part(&v) {
                             Ok(Some(d)) => {
                                 progress.text.push_str(&d);
-                                emit(tx, "text", json!({"delta":d})).await?;
+                                if let Some(tx) = tx {
+                                    emit(tx, "text", json!({"delta":d})).await?;
+                                }
                             }
                             Ok(None) => (),
                             Err(e) => failed = Some(e),
@@ -359,6 +380,14 @@ pub async fn read(
                     }
                     "error" => {
                         let mut e = failure(&v);
+                        progress.budget = v["budget"]
+                            .as_str()
+                            .filter(|b| {
+                                b.len() <= 64
+                                    && b.bytes()
+                                        .all(|c| c.is_ascii_lowercase() || b"_:".contains(&c))
+                            })
+                            .map(str::to_owned);
                         if started && e.0 == 400 {
                             e.0 = 502;
                         }

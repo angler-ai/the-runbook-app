@@ -50,7 +50,7 @@ async fn dispatch(b: &impl Backends, r: &Request) -> Result<Response, u16> {
         .get(id)
         .await
         .map_err(|_| 503u16)?
-        .filter(|a| !a.disabled)
+        .filter(|a| !a.disabled || (events.is_some() && a.bot_user_id.is_empty()))
         .ok_or(401u16)?;
     let secrets = store.sealed_secrets(id).await.map_err(|_| 503u16)?;
     let host = b.webhook_host();
@@ -79,7 +79,11 @@ async fn dispatch(b: &impl Backends, r: &Request) -> Result<Response, u16> {
                 &r.request_id,
             ));
         }
-        if payload["team_id"] != app.team_id || payload["api_app_id"] != app.api_app_id {
+        if app.disabled
+            || app.bot_user_id.is_empty()
+            || payload["team_id"] != app.team_id
+            || payload["api_app_id"] != app.api_app_id
+        {
             return Err(401);
         }
         if payload["type"] == "event_callback"
@@ -97,6 +101,9 @@ async fn dispatch(b: &impl Backends, r: &Request) -> Result<Response, u16> {
             b.wake_slack();
         }
         return Ok(Response::json(200, serde_json::Value::Null, &r.request_id));
+    }
+    if app.bot_user_id.is_empty() {
+        return Err(401);
     }
     let payload = crate::slack_app::parse(&envelope).ok_or(401u16)?;
     if payload["team"]["id"] != app.team_id || payload["api_app_id"] != app.api_app_id {

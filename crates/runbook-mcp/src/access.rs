@@ -239,6 +239,7 @@ pub fn access(name: &str) -> Option<Access> {
         | "set_runner_group_projects"
         | "share_runner_credential"
         | "start_execution"
+        | "summarize"
         | "sync_runbooks"
         | "test_project_slack"
         | "test_webhook"

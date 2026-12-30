@@ -164,6 +164,7 @@ export type TranscriptRole = (typeof TRANSCRIPT_ROLES)[number];
 export const MAX_TRANSCRIPT_BYTES = 32 * 1024;
 
 export interface ToolCallRecord {
+  read_only?: boolean;
   capability: string;
   server_id: string;
   tool: string;

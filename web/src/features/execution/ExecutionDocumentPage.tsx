@@ -67,6 +67,8 @@ import { failingStep } from '../home/model';
 import { StepLanding } from './StepLanding';
 import { flattenRunSteps, hasEnded, indexRecords, resolveRunSteps } from './overlay';
 import { StatusPill } from '../../ui/status';
+import { SummarizeButton, SummaryCard } from '../summaries/Summary';
+import { useSummary } from '../summaries/useSummary';
 
 const APP_TITLE = 'The Runbook';
 
@@ -240,7 +242,17 @@ function RunPage({
 
   const terminal = doc ? hasEnded(doc.header) : false;
   const live = useLiveExecution(executionId, Boolean(doc) && !terminal);
+  // The event stream closes at completion. Allow the delivery receipt to arrive.
+  const waitingForReply =
+    terminal && doc?.header.created_by?.startsWith('slack:') && !doc.header.slack_reply_url;
+  const { refetch } = documentQuery;
+  useEffect(() => {
+    if (!waitingForReply) return;
+    const timers = [2000, 6000, 15000].map((ms) => window.setTimeout(() => void refetch(), ms));
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+  }, [executionId, waitingForReply, refetch]);
   const control = useExecutionControl(executionId);
+  const summary = useSummary({ kind: 'run', id: executionId });
 
   const projectRole = useMyProjectRole(doc?.header.project_id, me.data?.user?.id);
   const [selection, select] = useState<{ id: string; link?: string }>();
@@ -408,6 +420,7 @@ function RunPage({
   const showContinue = header.status === 'failed' && doc.continuation_enabled === true;
   const controls = (
     <>
+      <SummarizeButton state={summary} />
       {caps.canControl && (header.status === 'running' || header.status === 'waiting') ? (
         <Button
           variant="secondary"
@@ -730,6 +743,7 @@ function RunPage({
     <div data-slot="run-page" className="min-w-0">
       <RunHeader header={header} live={live} terminal={terminal} actions={controls} />
       <Continuations runs={doc.continuations} />
+      <SummaryCard state={summary} className="mb-5 print:hidden" />
       <Tabs value={view} onValueChange={(next) => setView(next as RunView)}>
         <TabsList aria-label="Run views" className="print:hidden">
           {RUN_VIEWS.filter((value) => !sealed || value !== 'graph').map((value) => (
@@ -921,7 +935,13 @@ function RunPage({
             </StepDrafts>
           </div>
           <div className="min-w-0 space-y-[18px] print:order-first">
-            <RunDetails header={header} names={names} terminal={terminal} skipped={skipped} />
+            <RunDetails
+              outputs={doc.outputs}
+              header={header}
+              names={names}
+              terminal={terminal}
+              skipped={skipped}
+            />
             <Comments
               key={executionId}
               exe={executionId}

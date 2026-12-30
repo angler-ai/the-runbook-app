@@ -132,7 +132,7 @@ function AppDialog({
   action,
   close,
   saved,
-}: Props & { action: Action; close: () => void; saved: () => void }) {
+}: Props & { action: Action; close: () => void; saved: (created?: App) => void }) {
   const { kind, app } = action;
   const [existing, setExisting] = useState(false);
   const [preview, setPreview] = useState<Schemas['SlackManifestPreview']>();
@@ -141,7 +141,7 @@ function AppDialog({
   const [restricted, setRestricted] = useState(app?.projects != null);
   const [follow, setFollow] = useState(app?.follow_ups ?? false);
   const manifest = useQuery({
-    queryKey: ['slack-manifest', org, app?.id],
+    queryKey: ['slack-manifest', org, app?.id, app?.follow_ups, app?.name],
     enabled: kind === 'manifest',
     queryFn: async () =>
       (
@@ -150,6 +150,7 @@ function AppDialog({
         })
       ).data,
   });
+  const pending = app?.bot_user_id === '';
   const setup = kind === 'add' && !preview;
   const editing = kind === 'edit' || kind === 'add';
   async function submit(e: FormEvent<HTMLFormElement>) {
@@ -183,7 +184,11 @@ function AppDialog({
           ...(field('secret') ? { signing_secret: field('secret') } : {}),
         };
         if (app) await api.PUT(item, { params: { path: { org, id: app.id } }, body });
-        else await api.POST(base, { params: { path: { org } }, body });
+        else {
+          const { data } = await api.POST(base, { params: { path: { org } }, body });
+          saved(data);
+          return;
+        }
       }
       saved();
     } catch (e) {
@@ -196,7 +201,7 @@ function AppDialog({
     add: 'Add Slack app',
     edit: 'Edit Slack app',
     delete: 'Delete Slack app',
-    manifest: 'Slack app manifest',
+    manifest: 'Slack app settings',
   }[kind];
   return (
     <Dialog
@@ -212,19 +217,30 @@ function AppDialog({
             {kind === 'delete'
               ? `Delete ${app.name} and its saved credentials? This cannot be undone.`
               : kind === 'manifest'
-                ? 'Replacing a manifest removes features, permissions and subscriptions missing from it. Merge changes into existing settings and reinstall if needed.'
+                ? pending
+                  ? 'Setup not finished. Set the URLs and events below in Slack. Install the app, then choose Edit here and save the bot token to enable triggers.'
+                  : 'Copy the URLs and events below into Slack. Reinstall if prompted.'
                 : kind === 'edit'
-                  ? 'Leave credentials blank to keep them. Save changes before copying an updated manifest.'
+                  ? pending
+                    ? 'Setup not finished. Install the app in Slack, then save the Bot User OAuth Token from OAuth & Permissions. Leave the signing secret blank to keep it.'
+                    : 'Leave credentials blank to keep them. Save changes before copying an updated manifest.'
                   : existing
-                    ? 'Keep your Slack app and add the required settings.'
-                    : 'Create an app from the manifest in Slack, install it, then enter its credentials here.'}
+                    ? 'Save the app ID and signing secret from Basic Information first. Then copy the URLs into Slack.'
+                    : 'In Slack, choose Create New App, then From a manifest. Use the starter manifest below. Save the app ID and signing secret from Basic Information here before adding URLs in Slack.'}
           </DialogDescription>
         </DialogHeader>
         {kind === 'manifest' ? (
           manifest.isError ? (
             <p role="alert">Could not load the manifest.</p>
           ) : manifest.data ? (
-            <Manifest value={manifest.data} />
+            <div className="grid gap-4 text-sm">
+              <ExistingApp value={manifest.data} />
+              <details>
+                <summary className="cursor-pointer">Full manifest</summary>
+                <Manifest value={manifest.data} />
+              </details>
+              <Button onClick={close}>Done</Button>
+            </div>
           ) : (
             <p>Loading…</p>
           )
@@ -284,11 +300,12 @@ function AppDialog({
                 </div>
                 {preview && (
                   <>
-                    {existing ? (
-                      <ExistingApp value={preview.manifest} />
-                    ) : (
-                      <Manifest value={preview.manifest} />
-                    )}
+                    {!existing && <Manifest value={preview.manifest} />}
+                    <p>
+                      Save first to get the event and interactivity URLs. You can leave the bot
+                      token blank until installation. The app cannot receive messages or start runs
+                      without it.
+                    </p>
                     <Button variant="link" type="button" onClick={() => setPreview(undefined)}>
                       Change manifest settings
                     </Button>
@@ -314,7 +331,6 @@ function AppDialog({
                         type="password"
                         name="token"
                         autoComplete="new-password"
-                        required={!app}
                       />
                     </label>
                     <label htmlFor="slack-secret">
@@ -362,10 +378,12 @@ function AppDialog({
                       />
                       Remove emails and phone numbers from replies
                     </label>
-                    <label className="flex gap-2">
-                      <input type="checkbox" name="disabled" defaultChecked={app?.disabled} />
-                      Disable this app
-                    </label>
+                    {app && !pending && (
+                      <label className="flex gap-2">
+                        <input type="checkbox" name="disabled" defaultChecked={app?.disabled} />
+                        Disable this app
+                      </label>
+                    )}
                   </>
                 )}
               </>
@@ -471,7 +489,7 @@ export function OrgSlackApps(props: Props) {
             cells: [
               <div key="app">
                 <strong>{app.name}</strong>
-                {app.disabled ? ' (disabled)' : ''}
+                {!app.bot_user_id ? ' (setup not finished)' : app.disabled ? ' (disabled)' : ''}
                 <div className="font-mono text-xs">{app.slug}</div>
                 {app.last_error && (
                   <div className="mt-1 max-w-sm text-sm text-danger-text">
@@ -488,7 +506,7 @@ export function OrgSlackApps(props: Props) {
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={testing}
+                  disabled={testing || !app.bot_user_id}
                   onClick={() => void test(app)}
                 >
                   Test connection
@@ -524,9 +542,9 @@ export function OrgSlackApps(props: Props) {
           {...props}
           action={action}
           close={() => setAction(undefined)}
-          saved={() => {
+          saved={(created) => {
             setResult('');
-            setAction(undefined);
+            setAction(created ? { kind: 'manifest', app: created } : undefined);
             void apps.refetch();
           }}
         />

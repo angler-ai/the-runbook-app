@@ -24,7 +24,7 @@ impl SlackTransport for Fake {
                 if self.bad == "lookup" {
                     return Err("private".into());
                 }
-                let mut user = json!({"id":arg("user"),"team_id":"T1","is_bot":false,"is_restricted":false,"is_ultra_restricted":false,"deleted":false});
+                let mut user = json!({"profile":{"display_name":"Sa\nm"},"id":arg("user"),"team_id":"T1","is_bot":false,"is_restricted":false,"is_ultra_restricted":false,"deleted":false});
                 if self.bad == "wrong_team" {
                     user["team_id"] = json!("T2");
                 }
@@ -195,7 +195,7 @@ fn event(n: usize, thread: usize, mention: bool) -> Incoming {
     Incoming::Message {
         event_id: format!("Ev{n}"),
         stop: false,
-        message: runbook_engine::SlackMessage {
+        message: Box::new(runbook_engine::SlackMessage {
             channel: "C1".into(),
             channel_kind: "channel".into(),
             user: "U2".into(),
@@ -204,7 +204,7 @@ fn event(n: usize, thread: usize, mention: bool) -> Incoming {
             mentioned: mention,
             text: format!("private {n}"),
             ..Default::default()
-        },
+        }),
     }
 }
 fn worker(config: &ServerConfig) -> Drainer {

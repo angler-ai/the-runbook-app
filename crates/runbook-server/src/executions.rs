@@ -655,6 +655,13 @@ async fn fill_identity(
     record: &StartRecord,
     view: &mut ExecutionView,
 ) {
+    if record.context.created_by.starts_with("slack:") {
+        use crate::slack_http::Permalink;
+        (view.slack_question_url, view.slack_reply_url) = tokio::join!(
+            Permalink::Question.read(store, execution),
+            Permalink::Reply.read(store, execution)
+        );
+    }
     view.project_id = Some(scope.project_id.clone());
     if let Ok(Some(runbook)) = store.read_runbook(&record.runbook_id).await {
         view.runbook_slug = Some(runbook.slug);
@@ -739,6 +746,8 @@ fn initial_view(
     admission: Option<Admission>,
 ) -> ExecutionView {
     ExecutionView {
+        slack_question_url: None,
+        slack_reply_url: None,
         test_root_id: record.draft_test.as_ref().map(|t| t.root.clone()),
         expires_at_ms: record.draft_test.as_ref().map(|t| t.expires_at_ms),
         overdue_steps: vec![],

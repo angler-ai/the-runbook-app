@@ -745,6 +745,8 @@ pub async fn on_conflict_cancel_previous_bounds_its_preparation<
 /// fact, applied by `build_document`).
 fn header(state: &runbook_engine::ExecutionState) -> runbook_model::ExecutionView {
     runbook_model::ExecutionView {
+        slack_question_url: None,
+        slack_reply_url: None,
         test_root_id: None,
         expires_at_ms: None,
         overdue_steps: vec![],

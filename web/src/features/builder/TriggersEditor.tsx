@@ -535,6 +535,22 @@ function SlackCard({ index, raw }: { index: number; raw: Raw }) {
       <p className="text-xs text-fg-muted">
         Requires mentions and an app configured to receive all messages in its channels.
       </p>
+      <label className="flex gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={raw.mention_sender === true}
+          onChange={(e) => set('mention_sender', e.target.checked)}
+        />
+        Mention senders in channel replies
+      </label>
+      <p className="text-xs text-fg-muted">
+        Tags up to five people on the first message. Direct messages stay untagged.
+      </p>
+      {problems('mention_sender').map((d, i) => (
+        <p key={i} className="text-xs text-danger-text">
+          {d}
+        </p>
+      ))}
       {problems('follow_ups').map((d, i) => (
         <p key={i} className="text-xs text-danger-text">
           {d}

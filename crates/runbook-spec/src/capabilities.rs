@@ -162,7 +162,9 @@ impl Context {
             (Body, "vaults") => Data("AR"),
             (Triggers, "slack") => SlackList,
             (SlackList, _) if index => Slack,
-            (Slack, "id" | "app" | "reply" | "working" | "follow_ups") => Atom("Slack"),
+            (Slack, "id" | "app" | "reply" | "working" | "follow_ups" | "mention_sender") => {
+                Atom("Slack")
+            }
             (Slack, "inputs" | "on" | "channels" | "user_groups") => Data("Slack"),
             (Triggers, "schedule") => Schedules,
             (Triggers, "webhook") => Webhooks,

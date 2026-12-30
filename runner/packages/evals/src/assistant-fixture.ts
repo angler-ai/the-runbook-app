@@ -35,7 +35,9 @@ export function fixtureStream(model: string, part: Fixture, request: Request) {
   const thought = 'Fixture thought';
   const tool = 'toolName' in part;
   const first = request.messages[0]?.content;
-  if (!first?.[0]?.text || !first[1]?.text?.startsWith('Untrusted page data: '))
+  // A page summary is one message without tools. Its second part is the facts.
+  const summary = !request.tools?.length && request.messages.length === 1;
+  if (!first?.[0]?.text || !first[1]?.text?.startsWith(summary ? 'Untrusted tool data. ' : 'Untrusted page data: '))
     throw new Error('Missing separate page context');
   if (request.system.at(-1)?.cache_control?.ttl !== '1h' || request.output_config?.effort !== 'low' ||
       request.thinking?.type !== 'adaptive' || (tool && !request.tools?.some(t => t.name === part.toolName)))

@@ -43,7 +43,7 @@ pub fn openapi() -> Value {
     register!(requests; function_runs::FunctionRunPage,function_runs::FunctionRunDetail);
     register!(requests; run_metrics::RunMetrics,run_metrics::MetricValues);
     use assistant_api::*;
-    register!(requests; AssistantSettings,AssistantSettingsView,AssistantConversations,AssistantConversation,AssistantInput,AssistantDecision,AssistantUsage,AssistantEvent);
+    register!(requests; AssistantSettings,AssistantSettingsView,AssistantConversations,AssistantConversation,AssistantInput,AssistantDecision,AssistantUsage,AssistantEvent,SummaryRequest,SummaryView);
     register!(requests; analytics_api::FunctionCapacity, analytics_api::CostReportSettings, analytics_api::AnalyticsRuns, analytics_api::AnalyticsSummary, analytics_api::AnalyticsSeries, analytics_api::AnalyticsBreakdown);
     register!(requests; TriggerResponse);
     register!(requests; SlackAppRequest,SlackAppRecord,SlackAppList,SlackAppSummaries,SlackManifestRequest,SlackManifestPreview,SlackConnectionTest);
@@ -82,12 +82,20 @@ pub fn openapi() -> Value {
         let required = schemas[name]["required"].as_array_mut().unwrap();
         required.extend(fields.iter().map(|key| json!(key)));
     }
-    // Older servers omit assistant spend. Keep it optional in generated clients.
-    for name in ["AnalyticsItem", "AnalyticsPoint", "AnalyticsPeriod"] {
-        schemas[name]["properties"]["assistant_usd"]
-            .as_object_mut()
-            .unwrap()
-            .remove("default");
+    // Older servers omit assistant and summary spend. Keep it optional in generated clients.
+    for (name, fields) in [
+        ("AnalyticsItem", ["assistant_usd", "summaries_usd"]),
+        ("AnalyticsPoint", ["assistant_usd", "summaries_usd"]),
+        ("AnalyticsPeriod", ["assistant_usd", "summaries_usd"]),
+        ("AssistantUsage", ["summary_calls", "summaries_usd"]),
+        ("AssistantUserUsage", ["summary_calls", "summaries_usd"]),
+    ] {
+        for field in fields {
+            schemas[name]["properties"][field]
+                .as_object_mut()
+                .unwrap()
+                .remove("default");
+        }
     }
     git_sync::describe_sync(&mut schemas);
 

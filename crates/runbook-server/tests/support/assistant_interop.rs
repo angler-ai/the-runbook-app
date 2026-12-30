@@ -134,6 +134,8 @@ async fn exercise(f: &Fixture) {
         cfg["runner_group_id"] = json!("rg_default");
         cfg["profile_id"] = json!("fast");
         cfg["user_day_usd"] = json!(budget);
+        cfg["summaries"]["enabled"] = json!(true);
+        cfg["summaries"]["profile_id"] = json!("fast");
         let res = f
             .request(
                 "PUT",
@@ -166,6 +168,9 @@ async fn exercise(f: &Fixture) {
         .body
         .to_string()
     };
+    let summaries = format!("/v1/orgs/{}/summaries", f.org);
+    let home = json!({"subject":{"kind":"home"}});
+    let summarize = async || browser(f, "owner", "POST", &summaries, home.clone()).await;
     let answer = ask().await;
     assert!(
         answer.contains("list_projects")
@@ -175,6 +180,12 @@ async fn exercise(f: &Fixture) {
     );
     configure(0.000001).await;
     assert!(ask().await.contains("assistant.budget_reached"));
+    let refused = summarize().await;
+    assert_eq!(
+        (refused.status, refused.code()),
+        (429, "assistant.budget_reached")
+    );
+    assert_eq!(refused.body["budget"], "assistant_user:day");
     configure(5.).await;
     fs::write(fixture.dir.join("drop"), "").unwrap();
     assert!(ask().await.contains("assistant.model_failed"));
@@ -198,7 +209,7 @@ async fn exercise(f: &Fixture) {
         id: String::new(),
     };
     store
-        .record_call(missing, &reg.install, "rg_default", "")
+        .record_call(missing, &reg.install, "rg_default", "", "assistant")
         .await
         .unwrap();
     sql.execute(
@@ -219,6 +230,12 @@ async fn exercise(f: &Fixture) {
     assert_eq!(count().await, 3);
     assert!(sql.query_one("SELECT outcome->>'status'='released' AND (outcome->>'cost_usd')::numeric=0 FROM runbook.assistant_call WHERE id=$1",&[&missing]).await.unwrap().get::<_,bool>(0));
     fs::remove_file(fixture.dir.join("drop")).unwrap();
+    let written = summarize().await;
+    assert_eq!(written.status, 200, "{}", written.body);
+    assert_eq!(written.body["text"], "Two runs need you.");
+    assert_eq!(written.body["model"], "claude-opus-5-6");
+    assert!(written.body["cost_usd"].as_f64().unwrap() > 0.);
+    assert_eq!(summarize().await.body["cached"], true);
     fs::write(fixture.dir.join("disable"), "").unwrap();
     fixture.wait("disabled").await;
     assert!(ask().await.contains("assistant.profile_unavailable"));

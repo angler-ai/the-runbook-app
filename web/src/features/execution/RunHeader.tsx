@@ -240,13 +240,43 @@ function Detail({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+function slackLink(value: string | null | undefined, label: string) {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if (
+      url.protocol !== 'https:' ||
+      url.username ||
+      url.password ||
+      url.port ||
+      !(url.hostname === 'slack.com' || url.hostname.endsWith('.slack.com')) ||
+      !url.pathname.startsWith('/archives/')
+    )
+      return null;
+    return (
+      <a
+        className="text-sm text-accent hover:underline"
+        href={url.href}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        {label}
+      </a>
+    );
+  } catch {
+    return null;
+  }
+}
+
 export function RunDetails({
   header,
+  outputs,
   names,
   terminal,
   skipped,
 }: {
   header: ExecutionView;
+  outputs?: Schemas['ExecutionDocumentView']['outputs'];
   names: DirectoryNames;
   terminal: boolean;
   skipped: number;
@@ -264,7 +294,11 @@ export function RunDetails({
   const start = header.started_at_ms ?? header.created_at_ms ?? null;
   const end = header.completed_at_ms ?? null;
   const who = startedBy(header, names);
-  const inputs = Object.entries(header.inputs);
+  const question = slackLink(header.slack_question_url, 'Slack question');
+  const reply = slackLink(header.slack_reply_url, 'Slack reply');
+  const inputs = Object.entries(header.inputs).filter(
+    ([key, value]) => !(question && key === 'question_link' && value === header.slack_question_url),
+  );
   const fields = Object.entries(header.fields);
   const runbookLabel =
     runbook.data?.title || (header.runbook_slug ?? header.runbook_id ?? 'runbook');
@@ -338,17 +372,18 @@ export function RunDetails({
               </a>
             </Detail>
           ) : null}
+          {reply && (
+            <Detail label="Activity">
+              {slackLink(header.slack_reply_url, 'Replied in Slack')}
+            </Detail>
+          )}
           <Detail label="Run ID">
             <span className="font-mono text-xs">{header.id}</span>
           </Detail>
         </dl>
         {header.progress && header.progress.total > 0 ? (
           <div className="mt-3 border-t border-border pt-2">
-            <Progress
-              skipped={skipped}
-              done={header.progress.done}
-              total={header.progress.total}
-            />
+            <Progress skipped={skipped} done={header.progress.done} total={header.progress.total} />
           </div>
         ) : null}
         {header.status !== 'failed' && stoppedBecause(header.terminal_reason) ? (
@@ -357,8 +392,9 @@ export function RunDetails({
           </p>
         ) : null}
       </FramedCard>
-      {inputs.length + fields.length > 0 ? (
+      {question || inputs.length + fields.length > 0 ? (
         <FramedCard title="Inputs" bodyClassName="px-4 py-3.5">
+          {question}
           <dl data-slot="run-inputs" className="space-y-2.5 text-xs leading-5">
             {[...inputs, ...fields].map(([key, value], index) => {
               const field = index >= inputs.length;
@@ -372,6 +408,21 @@ export function RunDetails({
                 </div>
               );
             })}
+          </dl>
+        </FramedCard>
+      ) : null}
+      {reply || outputs ? (
+        <FramedCard title="Outputs" bodyClassName="px-4 py-3.5">
+          {reply}
+          <dl className="space-y-2.5 text-xs leading-5">
+            {Object.entries(outputs ?? {}).map(([key, value]) => (
+              <div key={key}>
+                <dt className="text-fg-muted">{key}</dt>
+                <dd className="whitespace-pre-wrap break-words font-mono">
+                  {inputValue(key, value)}
+                </dd>
+              </div>
+            ))}
           </dl>
         </FramedCard>
       ) : null}

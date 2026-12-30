@@ -6,7 +6,7 @@ import type { EgressPolicy, MaterialPush } from '@runbook/runner-shared/contract
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { sandboxListener, type EgressAudit } from '../src/egress/listener.ts';
-import { sandboxRoute } from '../src/egress/route.ts';
+import { auditAccepted, sandboxRoute } from '../src/egress/route.ts';
 import { MAX_SUBSTITUTION_BODY_BYTES, newPlaceholder, substituteSecrets, type SecretRelease } from '../src/egress/substitute.ts';
 import { MaterialStore } from '../src/material.ts';
 
@@ -222,6 +222,13 @@ describe('sandbox credential variables', () => {
 });
 
 describe('sandbox listener route', () => {
+  it('lets a write go ahead only when an older API does not know the write mark', () => {
+    expect(auditAccepted({ ok: true, status: 204 }, 'credential.write_risk')).toBe(true);
+    expect(auditAccepted({ ok: false, status: 400 }, 'credential.write_risk')).toBe(true);
+    expect(auditAccepted({ ok: false, status: 503 }, 'credential.write_risk')).toBe(false);
+    expect(auditAccepted({ ok: false, status: 400 }, 'credential.request_admitted')).toBe(false);
+  });
+
   it('validates the requested variables and returns them only to the creating call', async () => {
     const claims = { runner_id: 'runner', sub: 'step', claim_id: 'claim', generation: 1, kind: 'capability',
       exp: Math.floor(Date.now() / 1000) + 600 } as GrantClaims;

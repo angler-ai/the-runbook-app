@@ -489,12 +489,14 @@ pub(crate) async fn apply(
                     return Err(DirectoryError::NotFound);
                 }
                 if !active {
-                    c.execute(
-                        "DELETE FROM runbook.assistant_conversation WHERE org_id=$1 AND user_id=$2",
-                        &[&org, &user_id.as_str()],
-                    )
-                    .await
-                    .map_err(db)?;
+                    for table in ["assistant_conversation", "summary"] {
+                        c.execute(
+                            &format!("DELETE FROM runbook.{table} WHERE org_id=$1 AND user_id=$2"),
+                            &[&org, &user_id.as_str()],
+                        )
+                        .await
+                        .map_err(db)?;
+                    }
                     suspend(c, org, user_id.as_str()).await?;
                 }
             }

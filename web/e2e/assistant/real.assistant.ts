@@ -181,7 +181,7 @@ test('assistant from settings to confirmed changes and recovery', async ({ page,
       ] as const)
         await expect(page.getByLabel(name)).toHaveValue(String(value));
       await page.getByRole('combobox', { name: 'Runner group' }).selectOption(group);
-      await page.getByRole('combobox', { name: 'Model profile' }).selectOption('fast');
+      await page.getByRole('combobox', { name: /^Model profile/ }).selectOption('fast');
       await page.getByRole('checkbox', { name: /Enable/ }).check();
       await page.getByRole('button', { name: 'Save changes' }).click();
       await expect(page.getByRole('button', { name: 'Assistant', exact: true })).toBeVisible();
@@ -346,6 +346,58 @@ test('assistant from settings to confirmed changes and recovery', async ({ page,
       await confirm.getByRole('button', { name: /^ship$/i }).press('Enter');
       await expect(review.getByText('Vote recorded.')).toBeVisible();
       expect(await decisions()).toMatchObject([{ option: 'ship' }]);
+    });
+
+    await test.step('Summarize every page, reopen a saved summary and count its cost', async () => {
+      const card = page.locator('[data-slot="summary"]');
+      const start = page.getByRole('button', { name: 'Summarize', exact: true });
+      const pages = {
+        project: '/p/ops',
+        runbook: '/p/ops/runbooks/' + rb,
+        run: '/x/' + execution,
+        analytics: '/settings/organization?tab=analytics',
+      };
+      await page.goto(origin + pages.project);
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      await expect(start).toHaveCount(0);
+      await page.goto(origin + '/settings/organization?tab=assistant');
+      const settings = page.getByRole('region', { name: 'Summaries' });
+      await settings.getByRole('combobox').selectOption('fast');
+      await settings.getByRole('checkbox').check();
+      await page.getByRole('button', { name: 'Save changes' }).click();
+      await expect
+        .poll(async () => (await call(api)).summaries)
+        .toMatchObject({ enabled: true, profile_id: 'fast' });
+      await shot(page, 'summary-settings');
+      let count = 0;
+      for (const [name, path] of Object.entries(pages)) {
+        await page.goto(origin + path);
+        await start.click();
+        await expect(card.getByText('Summary ' + ++count + ' is ready.')).toBeVisible();
+        await expect(card.getByText(/Summarized just now · claude-opus-5-6/)).toBeVisible();
+        await shot(page, 'summary-' + name);
+        if (name === 'project') {
+          await card.getByRole('combobox', { name: 'Summary covers' }).selectOption('All projects');
+          await expect(card.getByText('Summary ' + ++count + ' is ready.')).toBeVisible();
+        }
+      }
+      // Reopening costs nothing. Refresh asks the model again.
+      await page.goto(origin + pages.run);
+      await start.click();
+      await expect(card.getByText('Summary 4 is ready.')).toBeVisible();
+      await card.getByRole('button', { name: 'Refresh' }).click();
+      await expect(card.getByText('Summary 6 is ready.')).toBeVisible();
+      const totals = page.waitForResponse((r) => r.url().includes('/analytics/summary?') && r.ok());
+      await page.goto(origin + pages.analytics);
+      const current = (await (await totals).json()).current;
+      expect(current.summaries_usd).toBeGreaterThan(0);
+      // `untied_usd` overlaps the assistant and summaries, so leave it out.
+      const parts = ['model_usd', 'compute_usd', 'assistant_usd', 'summaries_usd'];
+      expect(current.total_usd).toBeCloseTo(
+        parts.reduce((sum, key) => sum + (current[key] ?? 0), 0),
+        8,
+      );
+      await expect(page.locator('dt').filter({ hasText: /^Summaries$/ })).toHaveCount(1);
     });
 
     for (const mode of ['stop', 'reload', 'restart']) {

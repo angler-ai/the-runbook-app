@@ -17,6 +17,8 @@ import { Overview } from './Overview';
 import { Runbooks } from './Runbooks';
 import { Costs } from './Costs';
 import { Reliability } from './Reliability';
+import { SummarizeButton, SummaryCard } from '../summaries/Summary';
+import { useSummary } from '../summaries/useSummary';
 
 export function AnalyticsTab({
   org,
@@ -30,6 +32,7 @@ export function AnalyticsTab({
   const search = validateAnalyticsSearch(raw);
   const filters = analyticsFilters(search);
   const query = useAnalyticsSummary(org, filters);
+  const summary = useSummary({ kind: 'analytics', filters });
   const props = { search, org, filters, onChange };
   return (
     <MatchingRuns org={org} filters={filters} search={search} onChange={onChange}>
@@ -45,7 +48,11 @@ export function AnalyticsTab({
           ))}
         </TabsList>
         <Controls {...props} />
-        <CostDelivery key={org} org={org} />
+        <div className="mt-2 flex flex-wrap gap-2">
+          <SummarizeButton state={summary} />
+          <CostDelivery key={org} org={org} />
+        </div>
+        <SummaryCard state={summary} className="mt-4" />
         <div className="mt-4">
           <Result query={query}>
             {(summary) => (

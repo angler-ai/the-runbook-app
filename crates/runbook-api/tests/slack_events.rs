@@ -10,20 +10,15 @@ fn signed_events_are_scoped_deduplicated_and_private() {
     let b = &r.backends;
     let owner = run(b.seed());
     b.sealing.set(true);
-    let mut req = request(
-        "POST",
-        "/v1/orgs/org_00000000000000000000000001/slack-apps",
-        Some(&owner),
-        json!({"name":"Help","slug":"help","api_app_id":"A1","bot_token":"xoxb-org","signing_secret":"secret","follow_ups":true}),
-    );
-    req.credential = Some(runbook_api::Credential::Session(
-        fake_backends::owner_browser(b),
-    ));
-    let saved = run(r.handle(req));
-    let path = format!(
-        "/v1/slack/apps/{}/events",
-        saved.body["id"].as_str().unwrap()
-    );
+    let id = "sla_00000000000000000000000001";
+    let base = "/v1/orgs/org_00000000000000000000000001/slack-apps";
+    let path = format!("/v1/slack/apps/{id}/events");
+    let browser = fake_backends::owner_browser(b);
+    let save = |method: &str, path: &str, body: Value| {
+        let mut req = request(method, path, Some(&owner), body);
+        req.credential = Some(runbook_api::Credential::Session(browser.clone()));
+        run(r.handle(req))
+    };
     let send = |p: &Value, ts: &str, secret: &str| {
         let raw = p.to_string();
         let sig = runbook_core::webhooks::hmac_sha256(
@@ -57,6 +52,22 @@ fn signed_events_are_scoped_deduplicated_and_private() {
         result
     };
     let mut p = json!({"type":"event_callback","team_id":"T1","api_app_id":"A1","event_id":"Ev1","event":{"type":"app_mention","user":"U2","channel":"C1","ts":"10.1","text":"<@U1> private-message"}});
+    let challenge = json!({"type":"url_verification","challenge":"xyz"});
+    assert_eq!(send(&challenge, "1", "secret").status, 401);
+    let mut app = json!({"id":id,"name":"Help","slug":"help","api_app_id":"A1","follow_ups":true});
+    assert_eq!(save("POST", base, app.clone()).status, 422);
+    app["signing_secret"] = json!("secret");
+    let pending = save("POST", base, app.clone());
+    assert_eq!(pending.status, 201);
+    assert_eq!(pending.body["disabled"], true);
+    assert_eq!(send(&challenge, "1", "wrong").status, 401);
+    assert_eq!(send(&challenge, "1", "secret").body["challenge"], "xyz");
+    assert_eq!(send(&p, "1", "secret").status, 401);
+    assert!(b.slack.borrow().events.is_empty());
+    app["signing_secret"] = Value::Null;
+    app["bot_token"] = json!("xoxb-org");
+    let saved = save("PUT", &format!("{base}/{id}"), app);
+    assert_eq!(saved.body["disabled"], false);
     for (ts, key) in [("1", "other"), ("-359", "secret"), ("-299", "secret")] {
         assert_eq!(send(&p, ts, key).status, 401);
     }

@@ -46,6 +46,12 @@ test('connect an app and publish the Slack agent sample', async ({ page }) => {
         return json(fixture.fixtureStatus);
       case org + '/slack-apps/manifest':
         return json({ id: 'sla_test', manifest: { features: { agent_view: {} } } });
+      case org + '/slack-apps/sla_test/manifest':
+        return json({
+          features: { agent_view: {} },
+          oauth_config: { scopes: { bot: [] } },
+          settings: { event_subscriptions: { bot_events: [] }, interactivity: {} },
+        });
       case org + '/slack-apps': {
         if (!post) return json({ items: apps });
         const { id, name, slug, follow_ups } = req.postDataJSON();
@@ -104,6 +110,7 @@ test('connect an app and publish the Slack agent sample', async ({ page }) => {
   await dialog.getByLabel('Bot token').fill('fixture');
   await dialog.getByLabel('Signing secret').fill('fixture');
   await dialog.getByRole('button', { name: 'Save app' }).click();
+  await dialog.getByRole('button', { name: 'Done' }).click();
   await expect(dialog).toHaveCount(0);
   await page.goto('/p/operations/runbooks');
   await page.getByRole('button', { name: 'New runbook' }).click();

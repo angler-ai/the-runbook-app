@@ -809,6 +809,35 @@ describe('the live execution graph', () => {
     expect(callout).toHaveTextContent('Taken over by Riley Chen from an agent.');
   });
 
+  it('links the Slack question and reply beside the run data', async () => {
+    const doc = waitingOnApproval();
+    doc.header.slack_question_url = 'https://team.slack.com/archives/C1/p123';
+    doc.header.slack_reply_url = 'https://team.slack.com/archives/C1/p124';
+    doc.header.inputs = { asked_by: '<b>Sam</b>', question: 'Why?' };
+    doc.outputs = { answer: 'A helpful answer' };
+    renderRun(`/x/${RUN_ID}`, () => doc);
+    expect(await screen.findByRole('link', { name: 'Slack question' })).toHaveAttribute(
+      'target',
+      '_blank',
+    );
+    expect(screen.getByRole('link', { name: 'Slack reply' })).toHaveAttribute(
+      'href',
+      doc.header.slack_reply_url,
+    );
+    expect(screen.getByText('<b>Sam</b>')).toBeVisible();
+    expect(screen.getByText('A helpful answer')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Replied in Slack' })).toHaveAttribute('target', '_blank');
+  });
+  it('rejects offsite and insecure Slack links', async () => {
+    const doc = waitingOnApproval();
+    doc.header.slack_question_url = 'https://slack.com.example.com/archives/C1/p123';
+    doc.header.slack_reply_url = 'http://team.slack.com/archives/C1/p124';
+    doc.header.inputs = { question: 'Why?' };
+    renderRun(`/x/${RUN_ID}`, () => doc);
+    await screen.findByText('Why?');
+    expect(screen.queryByRole('link', { name: /Slack (question|reply)/ })).toBeNull();
+  });
+
   it('shows Slack feedback without naming the voters', async () => {
     const doc = waitingOnApproval();
     doc.slack_feedback = { up: 2, down: 1 };

@@ -14,6 +14,8 @@ mod live;
 mod runner_fixture;
 #[path = "assistant_eval/seed.rs"]
 mod seed;
+#[path = "assistant_eval/summaries.rs"]
+mod summaries;
 
 use axum::{
     Json, Router,
@@ -302,6 +304,10 @@ async fn run(case: &str, m: Arc<Model>) {
                 axum::serve(listener, app).await.unwrap()
             }));
             let seed = seed::prepare(f, case, &url).await;
+            if case.starts_with(summaries::PREFIX) {
+                Box::pin(summaries::run(f, case, &m)).await;
+                return;
+            }
             let (context, text, script) = cases::plan(case, &seed);
             if m.live.as_ref().is_none_or(|live| live.fake) {
                 *m.script.lock().unwrap() = script.into();
@@ -364,10 +370,12 @@ async fn eval() {
     let repeat = count("ASSISTANT_EVAL_REPEAT", 1);
     let jobs = count("ASSISTANT_EVAL_JOBS", 3);
     let filter = env::var("ASSISTANT_EVAL_CASE").ok();
-    let selected = cases::CASES.iter().copied().filter(|c| {
-        filter
-            .as_ref()
-            .is_none_or(|q| q.split(',').any(|s| s == *c))
+    let all = cases::CASES.iter().chain(summaries::CASES).copied();
+    let selected = all.filter(|c| {
+        filter.as_ref().is_none_or(|q| {
+            q.split(',')
+                .any(|s| s == *c || (s == "summaries" && c.starts_with(summaries::PREFIX)))
+        })
     });
     let work = selected.flat_map(|case| (1..=repeat).map(move |i| (case, i)));
     let mut results = stream::iter(work)
@@ -385,16 +393,21 @@ async fn eval() {
                 let u = *m.usage.lock().unwrap();
                 live::report(case, i, u);
                 let answers = m.answers.lock().unwrap();
-                let record = json!({
+                let mut record = json!({
                     "case": case, "repeat": i, "passed": result.is_ok(),
                     "answer": answers.last(), "responses": *answers,
                     "calls": u.calls, "cost_usd": u.usd, "input_tokens": u.input,
                     "output_tokens": u.output, "cached_tokens": u.cached,
                 });
+                let summary = case.starts_with(summaries::PREFIX);
+                if summary {
+                    record["facts"] = json!(summaries::facts(&m));
+                }
                 if m.live.as_ref().is_some_and(|l| l.fake) && result.is_ok() {
                     assert_eq!(u.cached, 100 * u.calls);
+                    let price = if summary { 0.000013 } else { 0.0005 };
                     assert!(
-                        (u.usd - 0.0005 * u.calls as f64).abs() < 1e-9,
+                        (u.usd - price * u.calls as f64).abs() < 1e-9,
                         "incorrect cache settlement"
                     );
                 }

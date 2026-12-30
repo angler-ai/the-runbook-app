@@ -31,14 +31,30 @@ async fn check(f: &support::factory::PostgresFactory) -> Result<(), runbook_core
         last_event_at_ms: None,
         last_error: None,
     };
+    let pending = SlackAppRecord {
+        team_id: String::new(),
+        bot_user_id: String::new(),
+        disabled: true,
+        ..app.clone()
+    };
     store
         .save(
             actor,
-            &app,
+            &pending,
             true,
-            Some(SealedSecret("first".into())),
+            None,
             Some(SealedSecret("second".into())),
         )
+        .await?;
+    assert!(store.by_slug("help").await?.unwrap().disabled);
+    use runbook_core::authoring::{AuthoringFactory, AuthoringStore, SlackAppIssue};
+    let catalog = runbook_store_postgres::PostgresAuthoring::new(f.config.clone()).scoped(scope(1));
+    assert!(matches!(
+        catalog.slack_issue("help", false).await?,
+        Some(SlackAppIssue::Disabled)
+    ));
+    store
+        .save(actor, &app, false, Some(SealedSecret("first".into())), None)
         .await?;
     assert_eq!(store.by_slug("help").await?, Some(app.clone()));
     assert!(other.get(id).await?.is_none());
@@ -75,9 +91,10 @@ async fn check(f: &support::factory::PostgresFactory) -> Result<(), runbook_core
     assert!(store.delete(actor, id).await?.is_empty());
     assert!(store.list().await?.is_empty());
     let rows = f.admin.client().query("SELECT action,actor_id,target_id,new_value,old_value FROM runbook.org_audit WHERE target_kind='slack_app' ORDER BY id",&[]).await.unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 4);
     for (row, action) in rows.iter().zip([
         "slack_app.created",
+        "slack_app.updated",
         "slack_app.updated",
         "slack_app.deleted",
     ]) {
@@ -91,9 +108,9 @@ async fn check(f: &support::factory::PostgresFactory) -> Result<(), runbook_core
         "name, projects, contact redaction, follow-ups, disabled, credentials replaced"
     );
     assert_eq!(
-        rows[1].get::<_, &str>(3),
+        rows[2].get::<_, &str>(3),
         "follow-ups, credentials replaced"
     );
-    assert_eq!(rows[2].get::<_, Option<&str>>(3), None);
+    assert_eq!(rows[3].get::<_, Option<&str>>(3), None);
     Ok(())
 }

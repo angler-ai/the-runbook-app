@@ -124,3 +124,110 @@ impl runbook_core::slack::SlackTransport for SlackHttp {
         .map_err(|_| "slack_join".to_owned())?
     }
 }
+
+pub(crate) fn is_permalink(value: &str) -> bool {
+    value.len() <= 2048
+        && !value.contains(['<', '>', '\\'])
+        && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+        && url::Url::parse(value).is_ok_and(|u| {
+            u.scheme() == "https"
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.port().is_none()
+                && u.host_str()
+                    .is_some_and(|h| h == "slack.com" || h.ends_with(".slack.com"))
+                && u.path().starts_with("/archives/")
+        })
+}
+
+pub(crate) async fn permalink(
+    http: &impl runbook_core::slack::SlackTransport,
+    token: &str,
+    channel: &str,
+    ts: &str,
+) -> Option<String> {
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        http.slack_api(
+            token,
+            "chat.getPermalink",
+            &[("channel", channel), ("message_ts", ts)],
+            None,
+        ),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    reply["permalink"]
+        .as_str()
+        .filter(|url| is_permalink(url))
+        .map(str::to_owned)
+}
+
+// Execution-owned blobs are scoped, immutable and deleted with their run.
+// The previous release can read and export them without new history events.
+pub(crate) enum Permalink {
+    Question,
+    Reply,
+}
+impl Permalink {
+    fn key(&self, execution: &runbook_model::ExecutionId) -> runbook_core::blob::BlobKey {
+        runbook_core::blob::BlobKey::Execution {
+            execution_id: execution.clone(),
+            name: match self {
+                Self::Question => "slack.question",
+                Self::Reply => "slack.reply",
+            }
+            .into(),
+        }
+    }
+
+    pub(crate) async fn save(
+        &self,
+        store: &impl runbook_core::blob::BlobStore,
+        execution: &runbook_model::ExecutionId,
+        url: Option<String>,
+    ) {
+        if let Some(url) = url
+            && store
+                .put(self.key(execution), url.as_bytes())
+                .await
+                .is_err()
+        {
+            crate::log::warning("slack", "Could not save Slack permalink");
+        }
+    }
+
+    pub(crate) async fn read(
+        &self,
+        store: &impl runbook_core::blob::BlobStore,
+        execution: &runbook_model::ExecutionId,
+    ) -> Option<String> {
+        let bytes = store.get(&self.key(execution)).await.ok()?;
+        String::from_utf8(bytes)
+            .ok()
+            .filter(|url| is_permalink(url))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_permalink;
+
+    #[test]
+    fn only_slack_archive_links_are_accepted() {
+        assert!(is_permalink(
+            "https://team.slack.com/archives/C1/p11?thread_ts=1.1&cid=C1"
+        ));
+        for url in [
+            "http://team.slack.com/archives/C1/p11",
+            "https://team.slack.com.example.org/archives/C1/p11",
+            "https://team.slack.com@evil.example/archives/C1/p11",
+            "https://evil.example@team.slack.com/archives/C1/p11",
+            "https://team.slack.com/archives/C1/p11>)\n[bad](<https://evil.example",
+            "https://team.slack.com/redirect",
+        ] {
+            assert!(!is_permalink(url));
+        }
+    }
+}

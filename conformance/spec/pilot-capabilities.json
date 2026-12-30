@@ -1528,6 +1528,12 @@
       "owner": "Slack"
     },
     {
+      "path": "spec.triggers.slack.*.mention_sender",
+      "value": true,
+      "class": "supported",
+      "owner": "Slack"
+    },
+    {
       "path": "spec.triggers.slack.*.inputs.*",
       "value": "${{ message.text }}",
       "class": "supported",

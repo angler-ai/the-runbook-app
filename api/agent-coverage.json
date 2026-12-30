@@ -2218,6 +2218,20 @@
     "caller": "person"
   },
   {
+    "operation": "get_v1_orgs_org_summaries",
+    "cli": null,
+    "mcp": null,
+    "reason": "internal: The web app checks for a saved summary. POST returns the same one.",
+    "caller": "internal"
+  },
+  {
+    "operation": "post_v1_orgs_org_summaries",
+    "cli": "runbook summary run",
+    "mcp": "summarize",
+    "reason": null,
+    "caller": "any"
+  },
+  {
     "operation": "get_v1_orgs_org_assistant_usage",
     "cli": "runbook org assistant usage",
     "mcp": "get_assistant_usage",

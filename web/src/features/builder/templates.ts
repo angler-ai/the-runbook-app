@@ -75,6 +75,8 @@ metadata:
 spec:
   inputs:
     question: { type: string, required: true }
+    asked_by: { type: string, default: "" }
+    question_link: { type: string, default: "" }
     conversation: { type: string, default: "" }
     follow_up: { type: boolean, default: false }
   triggers:
@@ -83,6 +85,7 @@ spec:
         app: ${scalar(app)}
         on: [direct_message, mention]
         channels: any${groups.length ? `\n        user_groups: [${groups.map(scalar).join(', ')}]` : ''}
+        mention_sender: true
         follow_ups: ${follow}${
           follow
             ? `
@@ -91,6 +94,8 @@ spec:
         }
         inputs:
           question: "\${{ message.text }}"
+          asked_by: "\${{ message.user_name }}"
+          question_link: "\${{ message.link }}"
           conversation: "\${{ message.conversation }}"
           follow_up: "\${{ !message.mentioned && message.channel_kind != 'im' }}"
         reply: "\${{ outputs.answer }}"

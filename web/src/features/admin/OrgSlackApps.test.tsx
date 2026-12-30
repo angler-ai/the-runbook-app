@@ -99,19 +99,24 @@ it('tests, edits without re-sending secrets and confirms deletion with visible e
 it('lists only the settings to add to an existing app', async () => {
   server.use(
     http.get(base, () => HttpResponse.json({ items: [] })),
-    http.post(base + '/manifest', () =>
+    http.post(base + '/manifest', () => HttpResponse.json({ id: 'sla_1', manifest: {} })),
+    http.post(base, async ({ request }) => {
+      expect(await request.json()).not.toHaveProperty('bot_token');
+      return HttpResponse.json(
+        { ...app, disabled: true, bot_user_id: '', team_id: '' },
+        { status: 201 },
+      );
+    }),
+    http.get(base + '/sla_1/manifest', () =>
       HttpResponse.json({
-        id: 'sla_1',
-        manifest: {
-          features: { agent_view: { agent_description: 'Ask here' } },
-          oauth_config: { scopes: { bot: ['im:history', 'chat:write'] } },
-          settings: {
-            event_subscriptions: {
-              bot_events: ['app_mention', 'message.im'],
-              request_url: 'https://host/apps/1/events',
-            },
-            interactivity: { request_url: 'https://host/apps/1/interactions' },
+        features: { agent_view: { agent_description: 'Ask here' } },
+        oauth_config: { scopes: { bot: ['im:history', 'chat:write'] } },
+        settings: {
+          event_subscriptions: {
+            bot_events: ['app_mention', 'message.im'],
+            request_url: 'https://host/apps/1/events',
           },
+          interactivity: { request_url: 'https://host/apps/1/interactions' },
         },
       }),
     ),
@@ -122,7 +127,13 @@ it('lists only the settings to add to an existing app', async () => {
   await user.type(screen.getByLabelText('Name'), 'Help');
   await user.type(screen.getByLabelText('App slug'), 'help');
   await user.click(screen.getByRole('button', { name: 'Show settings' }));
+  await user.type(await screen.findByLabelText('Slack app ID'), 'A1');
+  await user.type(screen.getByLabelText('Signing secret'), 'secret');
+  expect(screen.queryByText('https://host/apps/1/events')).toBeNull();
+  expect(screen.queryByText('Copy manifest')).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Save app' }));
   expect(await screen.findByText('https://host/apps/1/events')).toBeVisible();
+  expect(screen.getByText(/setup not finished/i)).toBeVisible();
   for (const value of [
     'https://host/apps/1/interactions',
     'im:history, chat:write',
@@ -130,7 +141,28 @@ it('lists only the settings to add to an existing app', async () => {
     'Ask here',
   ])
     expect(screen.getByText(value)).toBeVisible();
-  expect(screen.queryByText('Copy manifest')).toBeNull();
+  expect(screen.getByText('Full manifest').closest('details')).not.toHaveAttribute('open');
+});
+
+it('keeps an unfinished app out of service until a token is saved', async () => {
+  let updated: unknown;
+  server.use(
+    http.get(base, () =>
+      HttpResponse.json({ items: [{ ...app, team_id: '', bot_user_id: '', disabled: true }] }),
+    ),
+    http.put(base + '/sla_1', async ({ request }) => {
+      updated = await request.json();
+      return HttpResponse.json(app);
+    }),
+  );
+  const user = open();
+  expect(await screen.findByText(/setup not finished/i)).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
+  await user.click(screen.getByRole('button', { name: 'Edit' }));
+  await user.type(screen.getByLabelText('Bot token'), 'xoxb-bot');
+  await user.click(screen.getByRole('button', { name: 'Save app' }));
+  await waitFor(() => expect(updated).toMatchObject({ bot_token: 'xoxb-bot', disabled: false }));
+  expect(updated).not.toHaveProperty('signing_secret');
 });
 
 it('explains how to start when there are no Slack apps', async () => {

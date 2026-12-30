@@ -1036,7 +1036,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Read settings. Members see only enabled and model. */
+        /** @description Read settings. Members see only whether the assistant and summaries are on, and their models. */
         get: operations["get_v1_orgs_org_assistant"];
         /** @description Update settings as an administrator with recent MFA. */
         put: operations["put_v1_orgs_org_assistant"];
@@ -1569,6 +1569,24 @@ export interface paths {
          * @description Organization administrators in a browser session only. Credentials are write-only.
          */
         post: operations["post_v1_orgs__org__slack-apps__id__test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org}/summaries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read your saved, unexpired summary of a page. Never calls the model. */
+        get: operations["get_v1_orgs_org_summaries"];
+        put?: never;
+        /** @description Summarize a run, runbook, Home, project or the analytics page for yourself. Returns a saved summary unless refresh is set. Uses the assistant's spending limits. */
+        post: operations["post_v1_orgs_org_summaries"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4485,6 +4503,11 @@ export interface components {
             succeeded: number;
             /** Format: double */
             success_rate?: number | null;
+            /**
+             * Format: double
+             * @description Page summaries. Included in total_usd, not in assistant_usd or model_usd.
+             */
+            summaries_usd?: number;
             /** Format: double */
             total_usd: number;
         };
@@ -4521,6 +4544,11 @@ export interface components {
             succeeded: number;
             /** Format: double */
             success_rate?: number | null;
+            /**
+             * Format: double
+             * @description Page summaries. Included in total_usd, not in assistant_usd or model_usd.
+             */
+            summaries_usd?: number;
             /** Format: double */
             total_usd: number;
             /** Format: double */
@@ -4544,6 +4572,11 @@ export interface components {
             runs: number;
             /** Format: uint64 */
             succeeded: number;
+            /**
+             * Format: double
+             * @description Page summaries. Included in total_usd, not in assistant_usd or model_usd.
+             */
+            summaries_usd?: number;
             /** Format: double */
             total_usd: number;
         };
@@ -4852,6 +4885,11 @@ export interface components {
             event: "cost";
         } | {
             data: {
+                /**
+                 * @description With `assistant.budget_reached`: the limit that was reached, such as
+                 *     `assistant:day`, `assistant:month` or `assistant_user:day`.
+                 */
+                budget?: string;
                 code: string;
                 message: string;
             };
@@ -4918,12 +4956,21 @@ export interface components {
             profile_id: string;
             runner_group_id: string;
             runner_id: string;
+            /**
+             * @description Off when omitted.
+             * @default {
+             *       "enabled": false,
+             *       "profile_id": ""
+             *     }
+             */
+            summaries: components["schemas"]["SummarySettings"];
             /** Format: double */
             user_day_usd: number;
         };
         AssistantSettingsView: components["schemas"]["AssistantSettings"] | {
             enabled: boolean;
             model: string | null;
+            summaries: components["schemas"]["SummaryStatus"];
         };
         /** @enum {string} */
         AssistantStatus: "pending" | "running" | "succeeded" | "failed" | "dismissed" | "expired";
@@ -4956,9 +5003,22 @@ export interface components {
         AssistantUsage: {
             /** Format: int64 */
             calls: number;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description All spend counted against the assistant's limits, summaries included.
+             */
             cost_usd: number;
             from: string;
+            /**
+             * Format: double
+             * @description The part of cost_usd spent on summaries.
+             */
+            summaries_usd?: number;
+            /**
+             * Format: int64
+             * @description The calls that wrote summaries.
+             */
+            summary_calls?: number;
             to: string;
             users: components["schemas"]["AssistantUserUsage"][];
         };
@@ -4967,6 +5027,10 @@ export interface components {
             calls: number;
             /** Format: double */
             cost_usd: number;
+            /** Format: double */
+            summaries_usd?: number;
+            /** Format: int64 */
+            summary_calls?: number;
             user_id: string;
         };
         /** @enum {string} */
@@ -5730,6 +5794,10 @@ export interface components {
             continuation_enabled?: boolean | null;
             continuations?: components["schemas"]["ExecutionId"][];
             header: components["schemas"]["ExecutionView"];
+            /** @description Final runbook outputs shown alongside a Slack delivery receipt. */
+            outputs?: {
+                [key: string]: unknown;
+            };
             /** @description In execution step-path order, including iteration/attempt paths; not a map. */
             sections: components["schemas"]["StepSection"][];
             slack_feedback?: components["schemas"]["SlackFeedback"] | null;
@@ -5848,6 +5916,8 @@ export interface components {
             runbook_version_id: components["schemas"]["VersionId"];
             /** Format: uint32 */
             schema_revision: number;
+            slack_question_url?: string | null;
+            slack_reply_url?: string | null;
             stale_step_ids: components["schemas"]["StepRunId"][];
             /** Format: int64 */
             started_at_ms?: number | null;
@@ -6872,6 +6942,8 @@ export interface components {
         };
         /** @description RFC 9457 problem details plus stable application and field codes. */
         Problem: {
+            /** @description With assistant.budget_reached: the limit that was reached, such as assistant:day, assistant:month or assistant_user:day. */
+            budget?: string;
             code: string;
             detail: string;
             errors: components["schemas"]["FieldError"][];
@@ -8253,6 +8325,73 @@ export interface components {
             } & {
                 [key: string]: unknown;
             })[];
+        };
+        /** @description The analytics page's own query. Several values of one filter match any. */
+        SummaryFilters: {
+            agent?: string[];
+            /** @description First day, YYYY-MM-DD. */
+            from: string;
+            model?: string[];
+            project?: string[];
+            runbook?: string[];
+            runner_group?: string[];
+            start_kind?: string[];
+            status?: string[];
+            /** @description Last day, inclusive. */
+            to: string;
+            /** @description IANA time zone. UTC when omitted. */
+            tz?: string;
+        };
+        /** @enum {string} */
+        SummaryKind: "run" | "runbook" | "home" | "project" | "analytics";
+        SummaryRequest: {
+            /**
+             * @description Always write a new summary.
+             * @default false
+             */
+            refresh: boolean;
+            subject: components["schemas"]["SummarySubject"];
+        };
+        /**
+         * @description Page summaries use the assistant's runner group and spending limits, and
+         *     work whether or not the assistant itself is on.
+         */
+        SummarySettings: {
+            enabled: boolean;
+            /** @description The model reported by the runner when the profile was checked. */
+            readonly model?: string;
+            profile_id: string;
+        };
+        SummaryStatus: {
+            enabled: boolean;
+            model: string | null;
+        };
+        SummarySubject: {
+            /** @description Required for analytics. */
+            filters?: components["schemas"]["SummaryFilters"];
+            /** @description Required for a run and a runbook. */
+            id?: string;
+            kind: components["schemas"]["SummaryKind"];
+            /** @description Required for a project. */
+            project_id?: string;
+        };
+        SummaryView: {
+            /** @description Whether this summary was saved earlier. */
+            cached: boolean;
+            /**
+             * Format: double
+             * @description What writing this summary cost.
+             */
+            cost_usd: number;
+            /** Format: int64 */
+            created_at_ms: number;
+            /** Format: int64 */
+            expires_at_ms: number;
+            model: string;
+            /** @description Markdown. */
+            text: string;
+            /** @description Some page content was left out because of its size. */
+            truncated: boolean;
         };
         /** @description LANG3: a run cancelled because a newer run took its concurrency key. */
         SupersededBy: {
@@ -14657,7 +14796,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Read settings. Members see only enabled and model. */
+            /** @description Read settings. Members see only whether the assistant and summaries are on, and their models. */
             200: {
                 headers: {
                     ETag?: string;
@@ -17826,6 +17965,194 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    get_v1_orgs_org_summaries: {
+        parameters: {
+            query: {
+                kind: components["schemas"]["SummaryKind"];
+                id?: string;
+                project_id?: string;
+                from?: string;
+                to?: string;
+                tz?: string;
+                project?: string[];
+                runbook?: string[];
+                runner_group?: string[];
+                agent?: string[];
+                model?: string[];
+                status?: string[];
+                start_kind?: string[];
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Read your saved, unexpired summary of a page. Never calls the model. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SummaryView"];
+                };
+            };
+            /** @description Sign in required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Summaries are off */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_v1_orgs_org_summaries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SummaryRequest"];
+            };
+        };
+        responses: {
+            /** @description Summarize a run, runbook, Home, project or the analytics page for yourself. Returns a saved summary unless refresh is set. Uses the assistant's spending limits. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SummaryView"];
+                };
+            };
+            /** @description Sign in required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Summaries are off */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid input */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Busy or over the spending limit */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The model could not write a summary */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
         };
     };

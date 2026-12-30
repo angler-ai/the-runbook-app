@@ -5,7 +5,9 @@ use crate::{
     rows::{connection, db, decode, encode},
 };
 use runbook_core::StoreError;
-use runbook_model::assistant_api::AssistantSettings;
+use runbook_model::assistant_api::{
+    AssistantSettings, AssistantUsage, AssistantUserUsage, SummaryView,
+};
 use serde_json::{Value, json};
 type Result<T> = std::result::Result<T, StoreError>;
 #[derive(Clone)]
@@ -111,6 +113,7 @@ impl Store {
                     org_day_usd: 20.,
                     org_month_usd: 200.,
                     user_day_usd: 5.,
+                    summaries: Default::default(),
                 },
             },
         })
@@ -174,6 +177,13 @@ impl Store {
         .await
         .map_err(db)?;
         c.execute(
+            "UPDATE runbook.summary SET lease=NULL,deadline=NULL
+             WHERE org_id=$1 AND lease IS NOT NULL",
+            &[&self.org],
+        )
+        .await
+        .map_err(db)?;
+        c.execute(
             "INSERT INTO runbook.org_audit(org_id,actor_kind,actor_id,action,old_value,new_value)
              VALUES($1,'person',$2,'assistant.settings_changed',$3,$4)",
             &[&self.org, &self.user, &encode(&before)?, &encode(&after)?],
@@ -189,7 +199,9 @@ impl Store {
             .await?
             .client()
             .query(
-                "SELECT user_id,count(*),sum((outcome->>'cost_usd')::float8)
+                "SELECT user_id,count(*),sum((outcome->>'cost_usd')::float8),
+             count(*) FILTER (WHERE source='summary'),
+             coalesce(sum((outcome->>'cost_usd')::float8) FILTER (WHERE source='summary'),0)
              FROM runbook.assistant_call
              WHERE org_id=$1 AND ($2 OR user_id=$3) AND dispatched>=($4::text::date::timestamp AT
              TIME ZONE 'UTC') AND dispatched<(($5::text::date+1)::timestamp AT TIME ZONE 'UTC') AND
@@ -202,16 +214,30 @@ impl Store {
             )
             .await
             .map_err(db)?;
-        let (mut calls, mut cost) = (0i64, 0.);
-        let mut users = vec![];
+        let mut total = AssistantUsage {
+            from: from.into(),
+            to: to.into(),
+            calls: 0,
+            cost_usd: 0.,
+            summary_calls: 0,
+            summaries_usd: 0.,
+            users: vec![],
+        };
         for r in rows {
-            let n: i64 = r.get(1);
-            let amount: f64 = r.get(2);
-            calls += n;
-            cost += amount;
-            users.push(json!({"user_id":r.get::<_,&str>(0),"calls":n,"cost_usd":amount}));
+            let user = AssistantUserUsage {
+                user_id: r.get(0),
+                calls: r.get(1),
+                cost_usd: r.get(2),
+                summary_calls: r.get(3),
+                summaries_usd: r.get(4),
+            };
+            total.calls += user.calls;
+            total.cost_usd += user.cost_usd;
+            total.summary_calls += user.summary_calls;
+            total.summaries_usd += user.summaries_usd;
+            total.users.push(user);
         }
-        Ok(json!({"from":from,"to":to,"calls":calls,"cost_usd":cost,"users":users}))
+        Ok(json!(total))
     }
     pub async fn create(&self, profile: &str) -> Result<()> {
         self.conn()
@@ -705,19 +731,217 @@ impl Store {
         runner: &str,
         group: &str,
         project: &str,
+        source: &str,
     ) -> Result<()> {
         self.conn()
             .await?
             .client()
             .execute(
                 "INSERT INTO runbook.assistant_call(
-             id,org_id,user_id,runner_id,group_id,project_id)
-             VALUES($1,$2,$3,$4,$5,$6)",
-                &[&id, &self.org, &self.user, &runner, &group, &project],
+             id,org_id,user_id,runner_id,group_id,project_id,source)
+             VALUES($1,$2,$3,$4,$5,$6,$7)",
+                &[
+                    &id, &self.org, &self.user, &runner, &group, &project, &source,
+                ],
             )
             .await
             .map_err(db)?;
         Ok(())
+    }
+}
+/// One person's summary of one page. `subject` names the page, `key` also
+/// covers what the summary was written from.
+pub struct SummaryKey {
+    pub subject: String,
+    pub key: String,
+    pub project: Option<String>,
+    pub runbook: Option<String>,
+    pub execution: Option<String>,
+}
+pub struct SavedSummary {
+    pub view: SummaryView,
+    pub profile: String,
+}
+pub enum SummaryClaim {
+    /// Another request is writing this summary.
+    Wait,
+    /// This person already has the most summaries under way.
+    Busy,
+    Ready,
+}
+impl Store {
+    pub async fn has_summary(&self, subject: &str) -> Result<bool> {
+        let conn = self.conn().await?;
+        Ok(conn
+            .client()
+            .query_opt(
+                "SELECT 1 FROM runbook.summary WHERE org_id=$1 AND user_id=$2 AND subject=$3
+             AND view IS NOT NULL AND expires_at>now() LIMIT 1",
+                &[&self.org, &self.user, &subject],
+            )
+            .await
+            .map_err(db)?
+            .is_some())
+    }
+    /// A saved summary that has not expired.
+    pub async fn summary(&self, key: &SummaryKey) -> Result<Option<SavedSummary>> {
+        let conn = self.conn().await?;
+        conn.client()
+            .query_opt(
+                "SELECT view::text,profile FROM runbook.summary
+             WHERE org_id=$1 AND user_id=$2 AND subject=$3 AND key=$4
+             AND view IS NOT NULL AND expires_at>now()",
+                &[&self.org, &self.user, &key.subject, &key.key],
+            )
+            .await
+            .map_err(db)?
+            .map(|r| {
+                Ok(SavedSummary {
+                    view: decode(r.get(0))?,
+                    profile: r.get(1),
+                })
+            })
+            .transpose()
+    }
+    /// Claim the right to write a summary, across all processes. The saved
+    /// one stays in place until a new one succeeds.
+    pub async fn claim_summary(&self, key: &SummaryKey, lease: &str) -> Result<SummaryClaim> {
+        let mut conn = self.conn().await?;
+        conn.begin("BEGIN").await.map_err(db)?;
+        let c = conn.client();
+        c.query_one(
+            "SELECT 1 FROM runbook.org_user
+             WHERE org_id=$1 AND user_id=$2 AND active FOR UPDATE",
+            &[&self.org, &self.user],
+        )
+        .await
+        .map_err(db)?;
+        let running = c
+            .query_one(
+                "SELECT count(*),count(*) FILTER (WHERE subject=$3 AND key=$4)
+             FROM runbook.summary WHERE org_id=$1 AND user_id=$2 AND deadline>now()",
+                &[&self.org, &self.user, &key.subject, &key.key],
+            )
+            .await
+            .map_err(db)?;
+        let claim = if running.get::<_, i64>(1) > 0 {
+            SummaryClaim::Wait
+        } else if running.get::<_, i64>(0) >= 3 {
+            SummaryClaim::Busy
+        } else {
+            c.execute(
+                "INSERT INTO runbook.summary(org_id,user_id,subject,key,project_id,runbook_id,
+             execution_id,lease,deadline)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,now()+interval '45 seconds')
+             ON CONFLICT(org_id,user_id,subject,key) DO UPDATE
+             SET lease=excluded.lease,deadline=excluded.deadline,problem=NULL",
+                &[
+                    &self.org,
+                    &self.user,
+                    &key.subject,
+                    &key.key,
+                    &key.project,
+                    &key.runbook,
+                    &key.execution,
+                    &lease,
+                ],
+            )
+            .await
+            .map_err(db)?;
+            SummaryClaim::Ready
+        };
+        conn.commit().await.map_err(db)?;
+        Ok(claim)
+    }
+    pub async fn summary_live(&self, lease: &str) -> Result<bool> {
+        let conn = self.conn().await?;
+        Ok(conn
+            .client()
+            .query_opt(
+                "SELECT 1 FROM runbook.summary
+             WHERE org_id=$1 AND user_id=$2 AND lease=$3 AND deadline>now()",
+                &[&self.org, &self.user, &lease],
+            )
+            .await
+            .map_err(db)?
+            .is_some())
+    }
+    /// Replace the saved summary. False when the lease was lost.
+    pub async fn save_summary(
+        &self,
+        key: &SummaryKey,
+        lease: &str,
+        view: &SummaryView,
+        profile: &str,
+    ) -> Result<bool> {
+        Ok(self
+            .conn()
+            .await?
+            .client()
+            .execute(
+                "UPDATE runbook.summary SET view=$6::text::jsonb,profile=$7,
+             expires_at=to_timestamp($8::bigint/1000.0),lease=NULL,deadline=NULL
+             WHERE org_id=$1 AND user_id=$2 AND subject=$3 AND key=$4 AND lease=$5",
+                &[
+                    &self.org,
+                    &self.user,
+                    &key.subject,
+                    &key.key,
+                    &lease,
+                    &encode(view)?,
+                    &profile,
+                    &view.expires_at_ms,
+                ],
+            )
+            .await
+            .map_err(db)?
+            == 1)
+    }
+    /// End a failed attempt, keeping any earlier summary. Requests that
+    /// waited for it report the same problem.
+    pub async fn fail_summary(&self, key: &SummaryKey, lease: &str, problem: &Value) -> Result<()> {
+        self.conn()
+            .await?
+            .client()
+            .execute(
+                "UPDATE runbook.summary SET problem=$6::text::jsonb,lease=NULL,deadline=NULL
+             WHERE org_id=$1 AND user_id=$2 AND subject=$3 AND key=$4 AND lease=$5",
+                &[
+                    &self.org,
+                    &self.user,
+                    &key.subject,
+                    &key.key,
+                    &lease,
+                    &encode(problem)?,
+                ],
+            )
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+    /// The outcome of the attempt another request is making: None while it
+    /// runs, then its problem or null.
+    pub async fn summary_outcome(&self, key: &SummaryKey) -> Result<Option<Value>> {
+        let conn = self.conn().await?;
+        let row = conn
+            .client()
+            .query_opt(
+                "SELECT coalesce(deadline>now(),false),problem::text FROM runbook.summary
+             WHERE org_id=$1 AND user_id=$2 AND subject=$3 AND key=$4",
+                &[&self.org, &self.user, &key.subject, &key.key],
+            )
+            .await
+            .map_err(db)?;
+        Ok(match row {
+            Some(r) if r.get(0) => None,
+            Some(r) => Some(
+                r.get::<_, Option<&str>>(1)
+                    .map(decode)
+                    .transpose()?
+                    .unwrap_or_default(),
+            ),
+            None => Some(Value::Null),
+        })
     }
 }
 pub async fn settle(config: &DatabaseConfig, done: &Value) -> Result<()> {
@@ -737,7 +961,7 @@ pub async fn settle(config: &DatabaseConfig, done: &Value) -> Result<()> {
             org_id,source_key,source,project_id,runner_id,runner_group_id,at_ms,model,
             model_micro_usd,input_tokens,output_tokens,cached_tokens
          )
-         SELECT org_id,'assistant:'||id,'assistant',project_id,runner_id,group_id,
+         SELECT org_id,'assistant:'||id,source,project_id,runner_id,group_id,
             (extract(epoch FROM dispatched)*1000)::bigint,outcome->>'model',
             round((outcome->>'cost_usd')::numeric*1000000)::bigint,
             (outcome->>'input_tokens')::numeric,(outcome->>'output_tokens')::numeric,
@@ -764,6 +988,13 @@ pub async fn sweep(config: &DatabaseConfig) -> Result<Vec<OpenCall>> {
         "DELETE
              FROM runbook.assistant_conversation
              WHERE updated_at<=now()-interval '90 days'",
+        &[],
+    )
+    .await
+    .map_err(db)?;
+    c.execute(
+        "DELETE FROM runbook.summary
+             WHERE expires_at<=now() AND (deadline IS NULL OR deadline<=now())",
         &[],
     )
     .await

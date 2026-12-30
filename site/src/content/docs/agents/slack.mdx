@@ -26,23 +26,24 @@ can [enable 0.7.0 formats](/reference/environment/) with
 1. In **Organization settings → Slack apps**, choose **Add app**. Use
    **Help** for the name and `help` for the slug. Leave **Allow follow-ups**
    off for your first test.
-2. For a new app, choose **Show manifest** and copy it. In Slack's app
-   settings, choose **Create New App → From a manifest**, pick your
-   workspace, paste the manifest and install the app.
-3. For an existing app, first save its current event and interactivity
-   URLs. Check **I already have a Slack app** and choose **Show settings**.
-   Add the listed permissions, bot events and agent view to the existing
-   settings. Keep the app's other features. Reinstall if prompted.
-4. In The Runbook, enter the **Slack app ID** and **Signing Secret** from
-   Slack's **Basic Information** and the **Bot User OAuth Token** from
-   **OAuth & Permissions**. Limit access to your project and choose
-   **Save app**. Keep credentials out of runbook YAML and agent prompts.
-5. In Slack, check both request URLs against the ones for this app.
-   **Event Subscriptions** sends messages to the address ending in
-   `/events`. **Interactivity & Shortcuts** sends clicks to the one
-   ending in `/interactions`. Retry URL verification after saving the
-   credentials. **Test connection** checks the bot, lists missing
-   permissions and tells you whether an event has arrived yet.
+2. For a new app, choose **Show manifest**. In Slack, choose **Create New
+   App → From a manifest** and paste this starter manifest. It leaves out
+   the request URLs. For an existing app, save its current URLs for rollback,
+   check **I already have a Slack app** and choose **Show settings**.
+3. Copy the **App ID** and **Signing Secret** from Slack's **Basic Information**.
+   Enter them in The Runbook, restrict access to your project and choose
+   **Save app**. Leave the bot token blank if you haven't installed the app.
+4. The saved app now shows its URLs. In Slack, enable **Event Subscriptions**
+   and paste the URL ending in `/events`. Slack checks it immediately. Add the
+   listed bot events. Under **Interactivity & Shortcuts**, enable interactivity
+   and paste the URL ending in `/interactions`. Check the scopes and agent
+   view. Keep any existing features. You can reopen these settings with **Manifest**.
+5. Install the app in Slack or reinstall if prompted. Copy the **Bot User
+   OAuth Token** from **OAuth & Permissions**. Choose **Edit** in The Runbook,
+   enter the token and save. Until then **Setup not finished** means Slack can
+   verify the address but the app cannot take messages or start runs.
+   **Test connection** checks the token, permissions and event delivery.
+   Keep credentials out of runbook YAML and prompts.
 
 ### What the permissions allow
 
@@ -110,6 +111,8 @@ metadata:
 spec:
   inputs:
     question: { type: string, required: true }
+    asked_by: { type: string, default: "" }
+    question_link: { type: string, default: "" }
     conversation: { type: string, default: "" }
     follow_up: { type: boolean, default: false }
   triggers:
@@ -118,10 +121,13 @@ spec:
         app: help
         on: [direct_message, mention]
         channels: any
+        mention_sender: true
         follow_ups: true
         working: "${{ steps.triage.outputs.action == 'deep' }}"
         inputs:
           question: "${{ message.text }}"
+          asked_by: "${{ message.user_name }}"
+          question_link: "${{ message.link }}"
           conversation: "${{ message.conversation }}"
           follow_up: "${{ !message.mentioned && message.channel_kind != 'im' }}"
         reply: "${{ outputs.answer }}"
@@ -166,6 +172,10 @@ spec:
       ${{ inputs.follow_up && steps.triage.outputs.action == 'none' ? '' : (steps.deep.outputs.answer ?? steps.triage.outputs.answer ?? 'Could you rephrase your question?') }}
 ```
 
+- The trigger maps `message.user_name` to `asked_by` and `message.link` to
+  `question_link`. Names come from Slack display names, then real names or
+  user IDs. A batch lists distinct names in order and links to the first question.
+  The link is empty if Slack cannot provide it. Treat names as untrusted text.
 - The trigger takes the question and earlier thread messages as inputs.
   A direct message always counts as a request, even without a mention.
 - Triage answers in one step or chooses `deep`. Only `deep` runs the
@@ -179,7 +189,9 @@ spec:
 Invite the app with `/invite @Help` in an internal channel. Try
 **@Help what is a rollback?** Then ask a question that needs two sources.
 Open the runbook's runs and choose **Slack request**. Check the inputs,
-the triage choice, which steps ran and the final answer.
+the triage choice, which steps ran and the final answer. **Slack question** opens
+the original message from Inputs. **Slack reply** opens the first answer from
+Outputs, including a failure or cancellation notice when Slack provides a link.
 
 Use [Metrics](/concepts/run-metrics/) to compare triage choices and
 verification rates. Read a few runs behind the chart before changing the
@@ -214,9 +226,15 @@ mention the app to ask again.
 
 The agent can see up to 20 earlier messages (32 KiB total), including
 earlier answers. Edits leave queued text unchanged. Deleting a message
-before it starts drops it. Queue text clears at start or drop. Run
-inputs follow [project retention](/operating/retention/). Only the server
-holds the Slack token and chooses the original thread.
+before it starts drops it. Queue text clears at start or drop. Only the server holds the Slack token
+and chooses the original thread.
+
+If an unmentioned follow-up succeeds silently and only reads data, cleanup
+removes the run, its inputs and the live transcript after costs settle.
+Human activity, decisions, child runs, writes and calls with unknown effects
+keep the run. Follow-ups on the Anthropic Runner are always kept. Costs and
+usage stay in Analytics. Rolling back to 0.8.0 pauses queued cleanup. See [what cleanup keeps](/operating/slack/#thread-replies).
+Turn off follow-ups to keep the agent from reading these messages at all.
 
 ## Replies, approvals and feedback
 
@@ -244,8 +262,11 @@ as tables or code. If Slack rejects a rich reply, the server tries simpler
 sections, then a link to the run.
 
 The server posts up to five messages and links to the run if it has
-to cut the answer short. It disables
-mentions and removes likely email addresses and formatted phone numbers
+to cut the answer short. With `mention_sender: true`, the server tags up to
+five distinct senders in order on the first channel reply, including a failure
+or cancellation notice for a mention. This is off by default. Direct messages
+never tag senders. The server disables all mentions written by agents.
+It removes likely email addresses and formatted phone numbers
 by default. It keeps unformatted 10-digit numbers.
 Names and other sensitive details can still appear. Slack's stop button
 cancels the active run. A failed or canceled run for a mention or direct message

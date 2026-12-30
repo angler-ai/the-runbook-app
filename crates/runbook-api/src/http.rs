@@ -280,7 +280,9 @@ pub fn decode(
     let query = if crate::run_metrics::recognizes(path) {
         crate::analytics::decode_filters(query.unwrap_or(""), &["status", "version"])
             .ok_or_else(|| Response::error(400, "request.invalid_query", request_id))?
-    } else if crate::analytics::recognizes(path) {
+    } else if crate::analytics::recognizes(path)
+        || crate::directory::match_path(runbook_model::assistant_api::SUMMARIES, path).is_some()
+    {
         crate::analytics::decode_query(query.unwrap_or(""))
             .ok_or_else(|| Response::error(422, "request.invalid", request_id))?
     } else {

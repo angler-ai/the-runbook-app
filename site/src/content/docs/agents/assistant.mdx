@@ -90,6 +90,40 @@ when drafting an incident runbook.” Instructions cannot grant permissions.
 Disabling the assistant stops open turns and prevents new messages. Settings
 remain available for administrators to turn it back on.
 
+## Page summaries
+
+Summaries explain a run, a runbook, a project, Home or Analytics in a few
+sentences. A model writes them from what you can see on that page, so check
+the page before you act on one.
+
+Summaries start off. An administrator turns them on under **Organization
+settings → Assistant**, with or without the assistant itself, and picks a
+model profile for them. We recommend Claude Haiku 5.5 at low effort. They use
+the same runner group and count toward the same spending limits as the
+assistant. When a limit is reached, new summaries wait until it resets.
+Saved ones still open. **Analytics** shows their cost on its own line.
+
+The server saves each summary for the person who asked. Nobody else can read
+it, and it stops opening for you if you lose access to the page. A summary of
+a finished run or a published version stays for up to 30 days while nothing
+on the page changes. Summaries of anything still changing last 15 minutes.
+Refreshing writes a new one. If that fails, the old one stays. A very large
+page is cut to fit, and the summary says so.
+
+The page's names, inputs, outputs and logs go to the configured model through
+your runner. The server masks secrets first, as it does for the assistant.
+
+```sh
+runbook summary run <exe>
+runbook summary analytics --from 2026-12-01 --to 2026-12-31 --json
+```
+
+Over MCP, use `summarize`. A person's login or personal token with
+`executions:read` can ask, and the cost counts toward that person. Service
+tokens cannot ask. The API route is
+`POST /v1/orgs/{org}/summaries`. `GET` returns a saved summary or HTTP 404
+and never calls a model.
+
 ## CLI, MCP and API
 
 Use a personal login. The CLI and MCP commands cover settings, usage and your

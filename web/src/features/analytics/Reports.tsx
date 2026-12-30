@@ -52,6 +52,9 @@ export function Notes({ summary }: { summary: Summary }) {
         {summary.current.assistant_usd != null && (
           <span>Assistant {money(summary.current.assistant_usd)}</span>
         )}
+        {summary.current.summaries_usd != null && (
+          <span>Summaries {money(summary.current.summaries_usd)}</span>
+        )}
         <span>{summary.current.failed} failed</span>
         {hasPrior && (
           <span>
@@ -72,7 +75,7 @@ export function Notes({ summary }: { summary: Summary }) {
 }
 export function Tiles({ items }: { items: { title: string; value: string; detail?: string }[] }) {
   return (
-    <dl className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fit,minmax(9rem,1fr))]">
+    <dl className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))]">
       {items.map(({ title, value, detail }) => (
         <div
           key={title}
@@ -111,6 +114,7 @@ export const costColumns: Column[] = [
   ['model_usd', 'Model cost', money],
   ['compute_usd', 'Compute', money],
   ['assistant_usd', 'Assistant', money],
+  ['summaries_usd', 'Summaries', money],
   ['input_tokens', 'Input tokens'],
   ['output_tokens', 'Output tokens'],
   ['cached_tokens', 'Cached tokens'],

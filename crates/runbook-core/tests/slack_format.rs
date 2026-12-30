@@ -465,3 +465,48 @@ fn a_long_code_line_after_a_full_page_keeps_the_rest() {
         assert!(all.contains("tail line") && all.contains("AFTER"));
     }
 }
+
+#[test]
+fn dense_tables_fit_with_feedback_and_optional_sender() {
+    for count in 47..=50 {
+        let answer = (0..count)
+            .map(|i| {
+                if i % 2 == 0 {
+                    format!("line{i}\n")
+                } else {
+                    format!("|x|y|\n|-|-|\n|line{i}|x|\n")
+                }
+            })
+            .collect::<String>();
+        for tagged in [true, false] {
+            let pages =
+                runbook_core::slack_format::reply_messages(&answer, "https://run", false, tagged);
+            let all = pages
+                .iter()
+                .flat_map(|p| p.sections.iter())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_eq!(all.matches("line").count(), count);
+            assert!(!all.contains("Open run"));
+            for (index, page) in pages.iter().enumerate() {
+                assert!(
+                    page.sections.len()
+                        + usize::from(tagged && index == 0)
+                        + usize::from(index + 1 == pages.len())
+                        <= 50
+                );
+                assert!(page.sections.iter().all(|s| s.chars().count() <= 3000));
+            }
+        }
+    }
+}
+
+#[test]
+fn repeating_a_wide_header_cannot_exhaust_the_sender_and_feedback_budget() {
+    let answer = format!("|{}|y|\n|-|-|\n{}", "x".repeat(2975), "|a|b|\n".repeat(100));
+    let pages = runbook_core::slack_format::reply_messages(&answer, "https://run", false, true);
+    assert_eq!(pages.len(), 1);
+    assert!(pages[0].sections.len() <= 48);
+    assert_eq!(pages[0].sections.join("\n").matches("|a|b|").count(), 100);
+}

@@ -27,7 +27,7 @@ import { Exchanges, type ReceiptFence } from './receipts.ts';
 export type ListenerVariable = SandboxCredentialVariable;
 
 /** Writes an audit entry through runner-api. Never given a value. */
-export type EgressAudit = (action: 'access.blocked' | 'runner.secret_in_response' | 'credential.env_injected' | 'credential.placeholder_blocked' | 'credential.request_admitted', credentialId: string,
+export type EgressAudit = (action: 'credential.write_risk' | 'access.blocked' | 'runner.secret_in_response' | 'credential.env_injected' | 'credential.placeholder_blocked' | 'credential.request_admitted', credentialId: string,
   detail: Record<string, string>) => Promise<void>;
 
 const isSecret = (release: MaterialPush) => typeof release.material.fields.value === 'string' && !release.material.mcp_oauth;
@@ -320,6 +320,9 @@ export async function sandboxListener(options: {
     if (connectionLimits && prepared && release) {
       if (!options.charge) deny();
       await options.charge({ connection: release.credential_id, max_requests: prepared.maxRequests });
+    }
+    if (!prepared && access !== 'read') {
+      await options.audit?.('credential.write_risk', release?.credential_id ?? 'policy', {});
     }
     if (prepared && release) {
       options.rates?.admit(JSON.stringify([claims.project_id, release.credential_id]), prepared.rate);

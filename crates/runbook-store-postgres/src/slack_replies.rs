@@ -9,6 +9,7 @@ use crate::{
 use runbook_core::{StoreError, catalog::TenantScope, webhooks::SealedSecret};
 use runbook_model::ExecutionId;
 use serde::{Deserialize, Serialize};
+use tokio_postgres::Client;
 
 const WAIT_NOTICE_MS: i64 = 10 * 60 * 1000;
 pub const REFRESH_MS: i64 = 50 * 60 * 1000;
@@ -44,6 +45,9 @@ pub struct Progress {
     #[serde(default)]
     pub status_refused: bool,
     pub redaction: Option<bool>,
+    /// Timestamp of part zero, retained across retries of later parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_ts: Option<String>,
 }
 pub struct Reply {
     pub scope: TenantScope,
@@ -52,6 +56,7 @@ pub struct Reply {
     pub thread: String,
     pub ts: String,
     pub sender: String,
+    pub channel_senders: Vec<String>,
     pub execution: Option<ExecutionId>,
     pub waiting: bool,
     pub earlier_link: Option<ExecutionId>,
@@ -65,6 +70,7 @@ pub struct Reply {
     pub uncertain: bool,
     pub progress: Progress,
     pub done: bool,
+    pub silent: bool,
     pub failed: bool,
     pub delay: i64,
     seq: i64,
@@ -97,6 +103,11 @@ impl PostgresExecutionStore {
    UPDATE runbook.slack_reply r SET generation=generation+1,due=p.ms+60000
    FROM picked p WHERE r.seq=p.seq RETURNING r.*,p.ms,p.unchanged)
  SELECT l.*,m.org_id,m.project_id,m.app_id,m.channel,m.thread_ts,m.ts,m.sender,m.execution_id,
+   ARRAY(SELECT b.sender FROM runbook.slack_message b
+     WHERE m.channel_kind<>'im' AND m.channel NOT LIKE 'D%'
+       AND b.claim_id=m.execution_id AND b.started_at IS NOT NULL
+       AND (b.org_id,b.app_id,b.channel,b.thread_ts)=(m.org_id,m.app_id,m.channel,m.thread_ts)
+     ORDER BY b.seq) AS channel_senders,
    m.mentioned OR m.channel_kind='im' AS explicit,m.state='dropped' AS dropped,
    prior.seq IS NOT NULL AS waiting,
    CASE WHEN prior.project_id=m.project_id AND (prior.mentioned OR prior.channel_kind='im'
@@ -140,6 +151,7 @@ impl PostgresExecutionStore {
             thread: r.get("thread_ts"),
             ts: r.get("ts"),
             sender: r.get("sender"),
+            channel_senders: r.get("channel_senders"),
             execution: r
                 .get::<_, Option<&str>>("execution_id")
                 .map(str::parse)
@@ -161,6 +173,7 @@ impl PostgresExecutionStore {
             uncertain: r.get("uncertain"),
             progress,
             done: false,
+            silent: false,
             failed: r.get("failed"),
             delay: 1000,
             seq: r.get("seq"),
@@ -202,6 +215,20 @@ impl PostgresExecutionStore {
             {
                 return Err(StoreError::InvalidBatch("slack.lost_claim"));
             }
+            if done && j.silent && !j.failed && let Some(id) = &j.execution
+                && !protected(c, &j.scope, id).await? {
+                c.execute(
+                    "INSERT INTO runbook.slack_silent(execution_id,install_id)
+                     SELECT m.execution_id,i.id FROM runbook.slack_message m
+                     JOIN runbook.execution e USING(execution_id)
+                     LEFT JOIN runbook.runner_installs i ON i.org_id=m.org_id
+                     WHERE m.seq=$1 AND m.follow_ups AND e.status='succeeded'
+                       AND NOT EXISTS (SELECT FROM runbook.slack_message b WHERE b.claim_id=m.execution_id
+                         AND (b.mentioned OR b.channel_kind='im' OR b.channel LIKE 'D%'))
+                       AND NOT EXISTS (SELECT FROM runbook.archive_run a WHERE a.execution_id=m.execution_id)",
+                    &[&j.seq],
+                ).await.map_err(db)?;
+            }
             if done && !j.failed && j.part > 0 {
                 c.execute("UPDATE runbook.slack_thread SET followed_until=$4 WHERE app_id=$1 AND channel=$2
            AND thread_ts=$3 AND followed_version=(SELECT version_id FROM runbook.slack_message WHERE seq=$5)",
@@ -240,5 +267,161 @@ impl PostgresExecutionStore {
             Ok(runbook_model::SlackFeedback::counts(r.get(0), r.get(1)))
         })
         .await
+    }
+}
+
+pub const SILENT_REASON: &str = "slack.silent";
+
+pub struct SilentRun {
+    pub scope: TenantScope,
+    pub execution: ExecutionId,
+    pub install: Option<String>,
+    pub give_up: bool,
+}
+
+// A discussion survives comment edits. Check both current and former receipt
+// owners, and keep function deliveries if a write is possible or unresolved.
+// A delivery still on its way only delays cleanup. See `delivering`.
+pub(crate) async fn protected(
+    c: &Client,
+    scope: &TenantScope,
+    id: &ExecutionId,
+) -> Result<bool, StoreError> {
+    c.query_one(
+        "SELECT EXISTS (SELECT FROM runbook.discussion WHERE execution_id=$1)
+          OR EXISTS (SELECT FROM runbook.operation_receipt
+            WHERE org_id=$2 AND project_id=$3 AND
+              (body::jsonb->'owner'->>'execution_id'=$1 OR body::jsonb->'last_owner'->>'execution_id'=$1))
+          OR EXISTS (SELECT FROM runbook.webhook_event e
+            JOIN runbook.webhook_delivery d USING(org_id,project_id,event_id)
+            LEFT JOIN runbook.function_invocation i USING(delivery_id)
+            WHERE e.org_id=$2 AND e.project_id=$3 AND e.execution_id=$1 AND d.target_kind='function'
+              AND ((i.invocation_id IS NULL AND d.state<>'pending') OR EXISTS (
+                SELECT FROM runbook.invocation_receipt r
+                WHERE r.org_id=$2 AND r.project_id=$3 AND r.subscription_id=d.subscription_id
+                  AND (r.body::jsonb->'owner'->>'invocation_id'=i.invocation_id
+                    OR r.body::jsonb->'last_owner'->>'invocation_id'=i.invocation_id))))",
+        &[&id.as_str(), &scope.org_id.as_str(), &scope.project_id.as_str()]
+    ).await.map(|row| row.get(0)).map_err(db)
+}
+
+/// A function may still run, and write, for this run's events.
+pub(crate) async fn delivering(
+    c: &Client,
+    scope: &TenantScope,
+    id: &ExecutionId,
+) -> Result<bool, StoreError> {
+    c.query_one(
+        "SELECT EXISTS (SELECT FROM runbook.webhook_event e
+            JOIN runbook.webhook_delivery d USING(org_id,project_id,event_id)
+            WHERE e.org_id=$2 AND e.project_id=$3 AND e.execution_id=$1
+              AND d.target_kind='function' AND d.state='pending')",
+        &[
+            &id.as_str(),
+            &scope.org_id.as_str(),
+            &scope.project_id.as_str(),
+        ],
+    )
+    .await
+    .map(|row| row.get(0))
+    .map_err(db)
+}
+
+pub enum Readiness {
+    Ready,
+    Retry,
+    Keep,
+}
+
+impl PostgresExecutionStore {
+    /// Refresh before contacting the runner. The final delete rechecks these
+    /// conditions under the head lock in case another writer won the race.
+    pub async fn prepare_silent(&self, id: &ExecutionId) -> Result<Readiness, StoreError> {
+        let Ok(seed) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), self.analytics_seed(id)).await
+        else {
+            return Ok(Readiness::Retry);
+        };
+        let seed = seed?;
+        self.transaction(READ_COMMITTED, async |c| {
+            let Some(head) = self.lock_head(c, id).await? else {
+                return Ok(Readiness::Keep);
+            };
+            if protected(c, &self.scope, id).await? || c.query_opt(
+                "SELECT FROM runbook.slack_silent p JOIN runbook.execution e USING(execution_id)
+                 WHERE p.execution_id=$1 AND e.status='succeeded' AND p.expires_at>$2
+                   AND NOT EXISTS (SELECT FROM runbook.archive_run WHERE execution_id=$1)",
+                &[&id.as_str(), &now(c).await?],
+            ).await.map_err(db)?.is_none() {
+                return Ok(Readiness::Keep);
+            }
+            if delivering(c, &self.scope, id).await? || c.query_one("SELECT EXISTS (SELECT FROM runbook.admission WHERE execution_id=$1
+                  AND (state<>'released' OR queue_order IS NOT NULL))
+                OR EXISTS (SELECT FROM runbook.execution_claim WHERE execution_id=$1 AND NOT released)",
+                &[&id.as_str()],
+            ).await.map_err(db)?.get::<_, bool>(0) {
+                return Ok(Readiness::Retry);
+            }
+            let seq = head.projection.sequence;
+            self.refresh_before_delete(c, id, seq, seed).await?;
+            let current = c.query_opt("SELECT FROM runbook.analytics_run
+                WHERE execution_id=$1 AND org_id=$2 AND sequence=$3",
+                &[&id.as_str(), &self.scope.org_id.as_str(), &crate::rows::int(seq)?],
+            ).await.map_err(db)?.is_some();
+            Ok(if current { Readiness::Ready } else { Readiness::Retry })
+        }).await
+    }
+
+    /// Commit the retry time before contacting the runner. A crash at either
+    /// end of the request just repeats an idempotent purge.
+    pub async fn claim_silent(&self) -> Result<Option<SilentRun>, StoreError> {
+        let conn = self.pool.get().await.map_err(connection)?;
+        let c = conn.client();
+        let Some(row) = c
+            .query_opt(
+                "WITH picked AS (
+                SELECT p.execution_id,o.org_id,o.project_id,
+                       (p.expires_at<=$1 OR a.execution_id IS NOT NULL) AS give_up
+                FROM runbook.slack_silent p JOIN runbook.execution_owner o USING(execution_id)
+                LEFT JOIN runbook.archive_run a USING(execution_id)
+                WHERE p.due<=$1 OR p.expires_at<=$1 OR a.execution_id IS NOT NULL
+                ORDER BY p.due LIMIT 1 FOR UPDATE OF p SKIP LOCKED
+             )
+             UPDATE runbook.slack_silent p SET attempts=attempts+1,
+                due=$1+least(3600000,30000 << least(attempts,7))
+             FROM picked q WHERE q.execution_id=p.execution_id
+             RETURNING q.org_id,q.project_id,p.execution_id,p.install_id,q.give_up",
+                &[&now(c).await?],
+            )
+            .await
+            .map_err(db)?
+        else {
+            return Ok(None);
+        };
+        let invalid = StoreError::Backend("postgres.invalid_stored_id");
+        Ok(Some(SilentRun {
+            scope: TenantScope {
+                org_id: row.get::<_, &str>(0).parse().map_err(|_| invalid.clone())?,
+                project_id: row.get::<_, &str>(1).parse().map_err(|_| invalid.clone())?,
+            },
+            execution: row.get::<_, &str>(2).parse().map_err(|_| invalid)?,
+            install: row.get(3),
+            give_up: row.get(4),
+        }))
+    }
+
+    pub async fn keep_silent(&self, id: &ExecutionId) -> Result<(), StoreError> {
+        self.pool
+            .get()
+            .await
+            .map_err(connection)?
+            .client()
+            .execute(
+                "DELETE FROM runbook.slack_silent WHERE execution_id=$1",
+                &[&id.as_str()],
+            )
+            .await
+            .map_err(db)?;
+        Ok(())
     }
 }

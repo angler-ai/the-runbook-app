@@ -51,6 +51,8 @@ fn escalate(step: &mut StepState) {
 
 fn header(state: &ExecutionState) -> ExecutionView {
     ExecutionView {
+        slack_question_url: None,
+        slack_reply_url: None,
         test_root_id: None,
         expires_at_ms: None,
         overdue_steps: vec![],

@@ -3002,36 +3002,41 @@ test.each(['sealed', 'gcp-secret-manager'])(
   },
 );
 
-test('opens the assistant profile preset with low effort and all projects without saving', async () => {
-  const model = 'anthropic/claude-opus-5-6-20261130';
-  openPage('/runner/' + fixture.group + '/models#assistant-profile', undefined, {
-    ...proxyReads,
-    '/credentials': {
-      items: [
-        {
-          id: 'model-key',
-          status: 'active',
-          type: 'model-provider',
-          sharing: { projects: 'all' },
-          delivery: ['model'],
-          groups: [fixture.group],
-        },
-      ],
-    },
-    '/providers': {
-      items: [
-        {
-          ...fixture.provider,
-          credential_id: 'model-key',
-          models: [...fixture.provider.models, { ...fixture.provider.models[0], id: model }],
-        },
-      ],
-    },
-  });
-  const form = within(await screen.findByRole('dialog', { name: 'Add model profile' }));
-  expect(await form.findByLabelText('Profile name')).toHaveValue('Assistant');
-  expect(form.getByLabelText('Provider')).toHaveValue(fixture.provider.id);
-  expect(form.getByLabelText('Model')).toHaveValue(model);
-  expect(form.getByLabelText('Reasoning effort')).toHaveValue('low');
-  expect(form.getByLabelText('Project access')).toHaveValue('all');
-});
+test.each([
+  ['Assistant', 'assistant-profile', 'anthropic/claude-opus-5-6-20261130'],
+  ['Summaries', 'summaries-profile', 'anthropic/claude-haiku-5-5'],
+])(
+  'opens the %s profile preset with low effort and all projects without saving',
+  async (name, hash, model) => {
+    openPage('/runner/' + fixture.group + '/models#' + hash, undefined, {
+      ...proxyReads,
+      '/credentials': {
+        items: [
+          {
+            id: 'model-key',
+            status: 'active',
+            type: 'model-provider',
+            sharing: { projects: 'all' },
+            delivery: ['model'],
+            groups: [fixture.group],
+          },
+        ],
+      },
+      '/providers': {
+        items: [
+          {
+            ...fixture.provider,
+            credential_id: 'model-key',
+            models: [...fixture.provider.models, { ...fixture.provider.models[0], id: model }],
+          },
+        ],
+      },
+    });
+    const form = within(await screen.findByRole('dialog', { name: 'Add model profile' }));
+    expect(await form.findByLabelText('Profile name')).toHaveValue(name);
+    expect(form.getByLabelText('Provider')).toHaveValue(fixture.provider.id);
+    expect(form.getByLabelText('Model')).toHaveValue(model);
+    expect(form.getByLabelText('Reasoning effort')).toHaveValue('low');
+    expect(form.getByLabelText('Project access')).toHaveValue('all');
+  },
+);

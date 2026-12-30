@@ -144,6 +144,8 @@ pub struct SlackTrigger {
     pub channels: Option<Vec<String>>,
     pub user_groups: Vec<String>,
     pub follow_ups: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mention_sender: bool,
     #[serde(
         serialize_with = "crate::schema::storage::serialize_map",
         deserialize_with = "crate::schema::storage::deserialize_map"
@@ -184,6 +186,9 @@ impl SlackTrigger {
     // The source and semantic projections use ordinary JSON, unlike snapshot storage.
     pub fn source(&self) -> Value {
         let mut v = serde_json::json!({"id":self.id,"app":self.app,"on":self.on,"inputs":self.inputs,"user_groups":self.user_groups,"follow_ups":self.follow_ups,"reply":self.reply});
+        if self.mention_sender {
+            v["mention_sender"] = Value::Bool(true);
+        }
         if let Some(c) = &self.channels {
             v["channels"] = serde_json::json!(c);
         }

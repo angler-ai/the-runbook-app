@@ -490,6 +490,7 @@ Publication constraints that apply on top of the tables:
 | `spec.triggers.slack.*.channels` | `"any"` | `Slack` |
 | `spec.triggers.slack.*.user_groups` | `["S1"]` | `Slack` |
 | `spec.triggers.slack.*.follow_ups` | `true` | `Slack` |
+| `spec.triggers.slack.*.mention_sender` | `true` | `Slack` |
 | `spec.triggers.slack.*.inputs.*` | `"${{ message.text }}"` | `Slack` |
 | `spec.triggers.slack.*.reply` | `"${{ outputs.answer }}"` | `Slack` |
 | `spec.triggers.slack.*.working` | `"${{ steps.ask.outputs.ready }}"` | `Slack` |

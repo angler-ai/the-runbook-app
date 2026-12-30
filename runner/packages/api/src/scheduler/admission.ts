@@ -220,10 +220,13 @@ export async function admit(pool: pg.Pool, item: ReadyItem, input: BudgetContext
     const reservation = await tryReserve(client, { ...context, attemptId: id }, item.kind === 'function' ? 0 : admissionAmount(stepCap), 'admission', now);
     if (reservation instanceof CapExceeded)
       return { reason: `limit:${reservation.level}`, budget: budgetBlock(context, reservation.level, reservation.key, reservation.period, reservation.cap) };
+    // The Anthropic Runner can write without passing our gateway. Leave its
+    // risk unknown so cleanup of silent Slack runs keeps those runs.
     await client.query(
       `INSERT INTO slots(id, step_run_id, group_id, runner_id, project_id, agent_id,
-        execution_id, expires_at, admission_reservation_id, max_cost_usd, environment_id, agent_version_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+        execution_id, expires_at, admission_reservation_id, max_cost_usd, environment_id, agent_version_id, write_risk)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
+         (SELECT false FROM groups WHERE group_id=$3 AND kind='native'))`,
       [id, item.step_run_id, context.groupId, context.runnerId, context.projectId, context.agentId,
         context.runId, expiresAt, reservation.reservation_id, stepCap, context.environmentId ?? null, agentVersionId ?? null],
     );

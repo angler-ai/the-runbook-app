@@ -49,6 +49,9 @@ export function Overview({ org, filters, summary, search }: ReportProps & { summ
           ...(summary.current.assistant_usd == null
             ? []
             : [metric('Assistant', 'assistant_usd', money)]),
+          ...(summary.current.summaries_usd == null
+            ? []
+            : [metric('Summaries', 'summaries_usd', money)]),
           metric('Cost per run', 'cost_per_run_usd', money),
         ]}
       />

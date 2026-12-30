@@ -10,7 +10,13 @@ import type { Credential } from '../runner/Credentials';
 import type { Named, Share } from '../runner/resources';
 import { money } from '../analytics/format';
 import { saveSettings, settingsKey, usage, useSettings } from './api';
-import { assistantProvider, effortLabel, recommendedModel } from './profile';
+import {
+  assistantProvider,
+  effortLabel,
+  profilePresets,
+  recommendedModel,
+  type ProfilePreset,
+} from './profile';
 import type { AssistantSettings } from './types';
 
 type Profile = Named & {
@@ -48,13 +54,14 @@ export function AssistantSettingsTab({ org }: { org: string }) {
   const from = to.slice(0, 8) + '01';
   const month = useQuery({
     queryKey: ['assistant', org, 'usage', from, to],
-    enabled: query.data?.settings.enabled === true,
+    enabled: query.data?.settings.enabled || query.data?.settings.summaries?.enabled || false,
     queryFn: ({ signal }) => usage(org, from, to, signal),
   });
   const [draft, setDraft] = useState<{
     settings: AssistantSettings;
     etag: string | null;
     choseProfile: boolean;
+    choseSummaries: boolean;
   }>();
   const save = useMutation({
     mutationFn: ({ settings, etag }: { settings: AssistantSettings; etag: string }) =>
@@ -99,27 +106,46 @@ export function AssistantSettingsTab({ org }: { org: string }) {
             (!provider.models || provider.models.some((model) => model.id === profile.model)),
         ),
     ) ?? [];
-  const recommended = options.find(
-    (item) => recommendedModel(item.model) && item.options?.effort === 'low',
-  );
+  const lowEffort = (preset: ProfilePreset) =>
+    options.find((item) => recommendedModel(item.model, preset) && item.options?.effort === 'low');
+  const recommended = lowEffort(profilePresets.assistant);
+  const recommendedSummaries = lowEffort(profilePresets.summaries);
   // A suggestion is display state. It never makes the form dirty or
   // substitutes a different profile for an unavailable saved one.
-  const settings =
-    !draft?.choseProfile && !stored.profile_id && recommended
-      ? { ...stored, profile_id: recommended.id }
-      : stored;
+  const storedSummaries = stored.summaries ?? { enabled: false, profile_id: '' };
+  const summaries =
+    !draft?.choseSummaries && !storedSummaries.profile_id && recommendedSummaries
+      ? { ...storedSummaries, profile_id: recommendedSummaries.id }
+      : storedSummaries;
+  const settings = {
+    ...stored,
+    ...(!draft?.choseProfile && !stored.profile_id && recommended
+      ? { profile_id: recommended.id }
+      : {}),
+    summaries,
+  };
   const profile = options.find((option) => option.id === settings.profile_id);
-  const ready = online && selected && profile && settings.runner_id === status.install_id;
+  const summariesProfile = options.find((option) => option.id === summaries.profile_id);
+  const inUse = settings.enabled || summaries.enabled;
+  const ready =
+    online &&
+    selected &&
+    settings.runner_id === status.install_id &&
+    (!settings.enabled || profile) &&
+    (!summaries.enabled || summariesProfile);
   const conflict = save.error instanceof ApiError && [409, 412].includes(save.error.status);
-  function edit(change: Partial<AssistantSettings>) {
+  function edit(change: Partial<AssistantSettings>, choseSummaries = false) {
     if (!('instructions' in stored)) return;
     if (!conflict) save.reset();
     setDraft({
       settings: { ...stored, ...change },
       etag,
       choseProfile: !!draft?.choseProfile || change.profile_id !== undefined,
+      choseSummaries: !!draft?.choseSummaries || choseSummaries,
     });
   }
+  const editSummaries = (change: Partial<typeof summaries>) =>
+    edit({ summaries: { ...storedSummaries, ...change } }, change.profile_id !== undefined);
   const unavailable = !online || !groups.length || !options.length;
   const loading =
     runner.isPending ||
@@ -129,12 +155,23 @@ export function AssistantSettingsTab({ org }: { org: string }) {
   const models = groups.length
     ? '/runner/' + encodeURIComponent((selected ?? groups[0]!).id) + '/models'
     : undefined;
+  const profileOptions = (suggested?: Profile) => (
+    <>
+      <option value="">Select a profile</option>
+      {options.map((item) => (
+        <option key={item.id} value={item.id}>
+          {item.name} · {item.model} · {effortLabel(item.options?.effort)}
+          {item.id === suggested?.id ? ' · Recommended' : ''}
+        </option>
+      ))}
+    </>
+  );
   return (
     <form
       className="grid max-w-4xl gap-5 text-sm"
       onSubmit={(e) => {
         e.preventDefault();
-        if (draft && etag && !save.isPending && !conflict && (!settings.enabled || ready))
+        if (draft && etag && !save.isPending && !conflict && (!inUse || ready))
           save.mutate({ settings, etag });
       }}
     >
@@ -197,7 +234,7 @@ export function AssistantSettingsTab({ org }: { org: string }) {
               <select
                 className={nativeSelectClasses}
                 disabled={!online || !groups.length}
-                required={settings.enabled}
+                required={inUse}
                 value={selected && settings.runner_id === status?.install_id ? selected.id : ''}
                 onChange={(e) =>
                   edit({
@@ -223,20 +260,17 @@ export function AssistantSettingsTab({ org }: { org: string }) {
                 value={profile?.id ?? ''}
                 onChange={(e) => edit({ profile_id: e.target.value })}
               >
-                <option value="">Select a profile</option>
-                {options.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name} · {item.model} · {effortLabel(item.options?.effort)}
-                    {item.id === recommended?.id ? ' · Recommended' : ''}
-                  </option>
-                ))}
+                {profileOptions(recommended)}
               </select>
             </label>
           </div>
           {!loading && online && models && !failed && !recommended && (
             <p className="rounded-md bg-surface-raised p-3">
               No shared Claude Opus 5.6 profile with low effort is available.{' '}
-              <a className="text-accent underline" href={models + '#assistant-profile'}>
+              <a
+                className="text-accent underline"
+                href={models + '#' + profilePresets.assistant.hash}
+              >
                 Create recommended profile
               </a>
               {!options.length && (
@@ -254,8 +288,51 @@ export function AssistantSettingsTab({ org }: { org: string }) {
             Only native groups and model profiles shared with every project are available.
           </p>
         </FramedCard>
+        <FramedCard title="Summaries" bodyClassName="grid gap-4 p-4">
+          <div className="flex items-start gap-3">
+            <Checkbox
+              id="summaries-enable"
+              checked={summaries.enabled}
+              disabled={!summaries.enabled && unavailable}
+              onCheckedChange={(value) => editSummaries({ enabled: value === true })}
+            />
+            <div>
+              <label className="font-medium" htmlFor="summaries-enable">
+                Show a Summarize button on runs, runbooks, Home and Analytics
+              </label>
+              <p className="mt-1 text-fg-muted">
+                Works with the assistant on or off, and uses its runner group. Each summary covers
+                only what the person can read, and only they see it.
+              </p>
+            </div>
+          </div>
+          <label className="grid min-w-0 gap-1.5 font-medium sm:max-w-[calc(50%-0.5rem)]">
+            Summary model profile
+            <select
+              className={nativeSelectClasses}
+              disabled={!selected || !options.length}
+              required={summaries.enabled}
+              value={summariesProfile?.id ?? ''}
+              onChange={(e) => editSummaries({ profile_id: e.target.value })}
+            >
+              {profileOptions(recommendedSummaries)}
+            </select>
+          </label>
+          {!loading && online && models && !failed && !recommendedSummaries && (
+            <p className="rounded-md bg-surface-raised p-3">
+              A Claude Haiku 5.5 profile with low effort is enough for summaries and costs less.{' '}
+              <a
+                className="text-accent underline"
+                href={models + '#' + profilePresets.summaries.hash}
+              >
+                Create summary profile
+              </a>
+            </p>
+          )}
+        </FramedCard>
         <FramedCard title="Spending limits" bodyClassName="grid gap-4 p-4">
-          {query.data.settings.enabled && (
+          <p className="text-fg-muted">The assistant and summaries share these limits.</p>
+          {(query.data.settings.enabled || query.data.settings.summaries?.enabled) && (
             <p className="text-fg-muted">
               {month.data
                 ? money(month.data.cost_usd) + ' spent this month (UTC)'
@@ -300,7 +377,7 @@ export function AssistantSettingsTab({ org }: { org: string }) {
       <div className="flex flex-wrap items-center gap-3">
         <Button
           type="submit"
-          disabled={!etag || !draft || save.isPending || conflict || (settings.enabled && !ready)}
+          disabled={!etag || !draft || save.isPending || conflict || (inUse && !ready)}
         >
           {save.isPending ? 'Saving…' : 'Save changes'}
         </Button>

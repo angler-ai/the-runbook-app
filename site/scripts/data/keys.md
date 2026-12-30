@@ -1394,11 +1394,35 @@ spec:
   outputs: {answer: "Done"}
 ```
 
+## spec.triggers.slack[].mention_sender
+type: boolean
+as: doc
+
+Off by default. Tag up to five distinct senders in order on the first channel reply. Direct messages and agent-written mentions never tag anyone.
+
+```yaml
+metadata: {id: helper}
+spec:
+  inputs: {question: {type: string}}
+  triggers:
+    slack:
+      - id: ask
+        app: help
+        on: [direct_message, mention]
+        reply: "${{ outputs.answer }}"
+        mention_sender: true
+  steps:
+    - id: triage
+      title: Check
+      outputs: {action: {type: string}}
+  outputs: {answer: "Done"}
+```
+
 ## spec.triggers.slack[].inputs
 type: map
 as: doc
 
-Map declared inputs to literals or expressions over `message`. Fields are `text`, `user`, `channel`, `channel_kind`, `thread_ts`, `ts`, `conversation` and the boolean `mentioned`.
+Map declared inputs to literals or expressions over `message`. Fields are `text`, `user`, `user_name`, `link`, `channel`, `channel_kind`, `thread_ts`, `ts`, `conversation` and the boolean `mentioned`.
 
 ```yaml
 metadata: {id: helper}

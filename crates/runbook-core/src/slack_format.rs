@@ -2,7 +2,7 @@
 mod chart;
 mod rich;
 use regex::Regex;
-pub use rich::{Message, rich_messages};
+pub use rich::{Message, reply_messages, rich_messages};
 use std::sync::LazyLock;
 static EMAIL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)[\w.%+-]+@[\w.-]+\.[a-z]{2,}").unwrap());

@@ -2,6 +2,62 @@
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.8.1
+
+Released 2026-12-29.
+
+Adds AI summaries of pages, and Slack agents that can mention the person who
+asked. Summaries are off until an organization administrator turns them on.
+
+### Slack agents
+
+- Save the app ID and signing secret first. Then copy the saved app's
+  event URL into Slack. Add the bot token after installation to enable runs.
+- Set `mention_sender: true` to notify the people who asked in a channel.
+  Run details link to the Slack question and the first reply.
+- After costs settle for a successful, silent, read-only thread follow-up,
+  cleanup removes the run, inputs, outputs, live transcript and tool records.
+  Analytics keeps usage and cost totals. Mentions, direct messages, posted
+  replies, failures, cancellations, approvals, human steps, decisions,
+  comments, child runs, writes and calls with unknown effects keep the run.
+  Follow-ups on the Anthropic Runner are always kept, because it can write
+  without passing The Runbook's gateway.
+  A runner archive already in progress or complete follows normal retention.
+  Older runners and retries that reach 23 hours keep the run. Rolling back
+  to 0.8.0 pauses queued cleanup.
+
+### Page summaries
+
+- **Summarize a page.** Get a short summary of a run, a runbook, a project,
+  Home or Analytics. A model writes it from what you can see on the page.
+  Each summary is private to the person who asked.
+- **Off until you turn it on.** An administrator enables summaries under
+  **Organization settings → Assistant** and picks a model profile. The
+  assistant can stay off. We recommend Claude Haiku 5.5 at low effort.
+- **Same spending limits.** Summaries count toward the assistant's limits. A
+  saved summary costs nothing to open again. **Analytics** shows summary cost
+  on its own line and includes it in the total.
+- **CLI, MCP and API.** Use `runbook summary`, the `summarize` tool or
+  `POST /v1/orgs/{org}/summaries`. See
+  [Page summaries](/agents/assistant/#page-summaries).
+- When a spending limit stops an assistant reply or a summary, the API error
+  names the limit in `budget`.
+
+### Upgrading to 0.8.1
+
+- Apply the core and runner database migrations before the new version serves
+  traffic, as usual. Back up both databases first.
+
+### Rolling back to 0.8.0
+
+- Remove `mention_sender: true`, `message.user_name` and `message.link` from
+  runbooks and publish them first. 0.8.0 cannot open runs that use them.
+- Leave the migrations in place. 0.8.0 runs with them. Saved summaries stay
+  unused in the database.
+- 0.8.0 counts past summary cost as model cost. Totals stay the same.
+- Saving assistant settings on 0.8.0 turns summaries off. Turn them on again
+  after you upgrade.
+
 ## 0.8.0
 
 Released 2026-12-29.

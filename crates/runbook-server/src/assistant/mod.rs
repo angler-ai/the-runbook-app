@@ -1,12 +1,14 @@
 //! A turn leaves the ordinary request queue immediately after admission.
 //! Only the HTTP transport can install the stream and its session cookie.
 mod edits;
+mod facts;
 mod guides;
 mod history;
 mod links;
 mod runner;
 mod steps;
 mod subjects;
+mod summary;
 mod tools;
 mod turn;
 use crate::backends::PostgresBackends;
@@ -17,7 +19,7 @@ use runbook_api::{
     router::{Router, RouterConfig},
 };
 use runbook_core::{
-    credentials::{CredentialPrincipal, Scope},
+    credentials::{ActorKind, CredentialPrincipal, Scope},
     directory::{DirectoryStore, OrgRole},
     directory_operations::DirectoryOperations,
 };
@@ -86,6 +88,7 @@ async fn dispatch(b: &PostgresBackends, config: RouterConfig, r: Request) -> Res
         .filter(|a| a.method == r.method)
         .find_map(|a| runbook_api::directory::match_path(a.path, &r.path).map(|p| (a, p)))
         .ok_or(MISSING)?;
+    let summaries = route.path == SUMMARIES;
     let caller = r.credential_record(&b.credentials()).await.map_err(|e| {
         let (s, c) = e.status();
         Error(s, c)
@@ -93,13 +96,13 @@ async fn dispatch(b: &PostgresBackends, config: RouterConfig, r: Request) -> Res
     if params["org"] != caller.org_id.as_str() {
         return Err(MISSING);
     }
-    let CredentialPrincipal::User {
-        user_id,
-        actor: runbook_core::credentials::ActorKind::Human,
-    } = &caller.principal
-    else {
+    let CredentialPrincipal::User { user_id, actor } = &caller.principal else {
         return Err(DENIED);
     };
+    // A summary only reads, so a person's own agent can ask for one.
+    if !summaries && !matches!(actor, ActorKind::Human) {
+        return Err(DENIED);
+    }
     let directory = b.directory();
     let snapshot = directory
         .snapshot(&caller.org_id)
@@ -107,8 +110,10 @@ async fn dispatch(b: &PostgresBackends, config: RouterConfig, r: Request) -> Res
         .map_err(|_| UNAVAILABLE)?;
     let now = directory.current_time_ms().await.map_err(|_| UNAVAILABLE)?;
     if !r.is_browser_session()
-        && (caller.projects.is_some()
-            || !caller.scopes.contains(&if r.method == "PUT" {
+        && (!summaries && caller.projects.is_some()
+            || !caller.scopes.contains(&if summaries {
+                Scope::ExecutionsRead
+            } else if r.method == "PUT" {
                 Scope::ProjectAdmin
             } else if matches!(route.method, "POST" | "DELETE") {
                 Scope::ExecutionsAct
@@ -135,6 +140,15 @@ async fn dispatch(b: &PostgresBackends, config: RouterConfig, r: Request) -> Res
     };
     let cfg = store.settings().await?;
     let mut settings = cfg.settings;
+    if summaries {
+        let caller = summary::Caller {
+            record: &caller,
+            user: user_id,
+            directory: &snapshot,
+            now,
+        };
+        return Ok(Box::pin(summary::handle(b, config, r, caller, store, settings)).await);
+    }
     if route.path.ends_with("/assistant") {
         let mut rev = cfg.revision;
         if r.method == "PUT" {
@@ -163,15 +177,26 @@ async fn dispatch(b: &PostgresBackends, config: RouterConfig, r: Request) -> Res
                 fields.remove("effort");
             }
             settings = serde_json::from_value(body).map_err(|_| INVALID)?;
+            // The profiles in use, and whether each is the one for summaries.
+            let profiles: Vec<_> = [
+                (false, settings.enabled, &settings.profile_id),
+                (
+                    true,
+                    settings.summaries.enabled,
+                    &settings.summaries.profile_id,
+                ),
+            ]
+            .into_iter()
+            .filter(|(_, on, _)| *on)
+            .map(|(summary, _, id)| (summary, id.clone()))
+            .collect();
+            let named = |id: &str| !id.trim().is_empty() && id.len() <= 256;
             if settings.instructions.len() > 8192
-                || settings.enabled
-                    && [
-                        &settings.runner_id,
-                        &settings.runner_group_id,
-                        &settings.profile_id,
-                    ]
-                    .iter()
-                    .any(|id| id.trim().is_empty() || id.len() > 256)
+                || profiles.iter().any(|(_, profile)| {
+                    ![&settings.runner_id, &settings.runner_group_id, profile]
+                        .into_iter()
+                        .all(|id| named(id))
+                })
                 || [
                     settings.org_day_usd,
                     settings.org_month_usd,
@@ -184,24 +209,25 @@ async fn dispatch(b: &PostgresBackends, config: RouterConfig, r: Request) -> Res
             }
             let mut model = String::new();
             let mut limits = assistant::Limits::default();
-            if settings.enabled {
-                let body =
-                    json!({"group_id":settings.runner_group_id,"profile_id":settings.profile_id});
-                let check = runner::json_body(
-                    runner::request(b, &store, &settings.runner_id, Endpoint::Check, body)
-                        .await
-                        .map_err(|_| PROFILE)?,
-                )
-                .await?;
+            settings.summaries.model = None;
+            for (summary, profile) in profiles {
+                let check = summary::check(b, &store, &settings, &profile)
+                    .await
+                    .map_err(|_| PROFILE)?;
                 if check["ok"] != true {
                     let mut response = Response::error(PROFILE.0, PROFILE.1, id);
                     response.body["message"] = check["reason"].clone();
                     return Ok(response);
                 }
+                let name = check["model"].as_str().ok_or(PROFILE)?.to_owned();
+                if summary {
+                    settings.summaries.model = Some(name);
+                    continue;
+                }
                 limits.update(&check);
                 settings.effort =
                     serde_json::from_value(check["effort"].clone()).map_err(|_| PROFILE)?;
-                model = check["model"].as_str().ok_or(PROFILE)?.into();
+                model = name;
             }
             if !store
                 .configure_with_limits(&settings, &model, rev, limits)
@@ -214,18 +240,26 @@ async fn dispatch(b: &PostgresBackends, config: RouterConfig, r: Request) -> Res
         let view = if admin {
             json!(settings)
         } else {
-            json!({"enabled":settings.enabled,"model":cfg.model})
+            json!(AssistantSettingsView::Member {
+                enabled: settings.enabled,
+                model: cfg.model,
+                summaries: SummaryStatus {
+                    enabled: settings.summaries.enabled,
+                    model: settings.summaries.model,
+                },
+            })
         };
         let mut response = Response::json(200, view, id);
         response.etag = Some(format!("\"assistant-{rev}\""));
         return Ok(response);
     }
-    if !settings.enabled
-        && !matches!(
-            (route.method, route.path.rsplit('/').next()),
-            ("GET", Some("conversations" | "{id}")) | ("DELETE", Some("{id}"))
-        )
-    {
+    let available = settings.enabled
+        || match (route.method, route.path.rsplit('/').next()) {
+            ("GET", Some("conversations" | "{id}")) | ("DELETE", Some("{id}")) => true,
+            ("GET", Some("usage")) => settings.summaries.enabled,
+            _ => false,
+        };
+    if !available {
         return Err(MISSING);
     }
     let profile = json!([
