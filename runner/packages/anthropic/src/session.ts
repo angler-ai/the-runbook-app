@@ -504,6 +504,11 @@ export async function runSession(deps: SessionDeps, ctx: ExecutionContext): Prom
         'a self-hosted sandbox can\'t use environment-variable credentials stored in an Anthropic vault; ' +
         'run this agent in a cloud environment or store those credentials in Runbook');
     }
+    if (step && view.environment.sandbox !== 'self_hosted' && view.unsigned_aws_credentials?.length) {
+      throw new AnthropicRunnerError('anthropic.aws_keys_unsupported_cloud',
+        "Anthropic's cloud sandbox can't use AWS keys: requests from it don't pass the Runbook gateway that signs them. " +
+        'Run this agent in a self-hosted environment or remove the AWS keys credential');
+    }
     const platform = await resolvePlatform(deps, view.provider);
     // Never the default workspace: the provider names one and its key belongs to it.
     await verifyWorkspace(platform, view.provider, signal);
@@ -815,7 +820,8 @@ function setupFailure(error: unknown): Outcome {
   // The operator's next step (generate, paste or share an environment key) is the summary.
   if (error instanceof AnthropicRunnerError && (error.code === 'anthropic.environment_key_required' ||
       error.code === 'anthropic.environment_key_unavailable')) return failed(error.message);
-  if (error instanceof AnthropicRunnerError && error.code === 'anthropic.vault_env_unsupported_self_hosted') {
+  if (error instanceof AnthropicRunnerError && (error.code === 'anthropic.vault_env_unsupported_self_hosted' ||
+      error.code === 'anthropic.aws_keys_unsupported_cloud')) {
     return failed(`${error.code}: ${error.message}`);
   }
   // The code, then what the owner does about it.

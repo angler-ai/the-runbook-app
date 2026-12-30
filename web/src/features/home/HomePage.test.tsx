@@ -475,7 +475,11 @@ describe('Home', () => {
       expect.stringContaining('Start a first run'),
       expect.stringContaining('Invite a teammate'),
     ]);
-    expect(checklist).toHaveTextContent('runbook skill install --agent claude --therunbook');
+    await userEvent
+      .setup()
+      .click(within(steps[1] as HTMLElement).getByRole('button', { name: 'Connect an agent' }));
+    const setup = await screen.findByRole('dialog', { name: 'Create with your agent' });
+    await userEvent.setup().click(within(setup).getByRole('button', { name: 'Close' }));
     // Each later step leads somewhere in the app, not to a CLI placeholder.
     expect(
       within(steps[2] as HTMLElement).getByRole('link', { name: 'Open Runbooks' }),
@@ -693,21 +697,39 @@ describe('Home, review round 1', () => {
     expect(reads.exe_bad).toBe(finished);
   });
 
-  it('confirms the copied agent command on screen and to assistive tech', async () => {
+  it('opens agent setup: connect, install the skill, and a first prompt', async () => {
     server.use(...handlers());
     const user = userEvent.setup();
     renderAt('/p/prod');
-    const button = await screen.findByRole('button', { name: /create with your agent/i });
-    await user.click(button);
-    expect(await screen.findByRole('button', { name: /copied/i })).toBeInTheDocument();
-    expect(
-      screen
-        .getAllByRole('status')
-        .some((node) => /agent setup command copied/i.test(node.textContent ?? '')),
-    ).toBe(true);
-    await expect(navigator.clipboard.readText()).resolves.toBe(
-      'runbook skill install --agent claude --therunbook',
+    await user.click(await screen.findByRole('button', { name: /create with your agent/i }));
+    const dialog = await screen.findByRole('dialog', { name: 'Create with your agent' });
+    const mcp = `${window.location.origin}/mcp`;
+    expect(within(dialog).getByLabelText('Connect command')).toHaveTextContent(
+      `claude mcp add --transport http runbook ${mcp}`,
     );
+    expect(within(dialog).getByLabelText('Skill command')).toHaveTextContent(
+      'npx skills add angler-ai/the-runbook-app',
+    );
+    expect(within(dialog).getByLabelText('Prompt')).toHaveTextContent('project "prod"');
+    await user.click(within(dialog).getByRole('button', { name: 'Copy Connect command' }));
+    await expect(navigator.clipboard.readText()).resolves.toBe(
+      `claude mcp add --transport http runbook ${mcp}`,
+    );
+    await user.click(within(dialog).getByRole('tab', { name: 'Codex' }));
+    expect(within(dialog).getByLabelText('Connect commands')).toHaveTextContent(
+      `codex mcp add runbook --url ${mcp} codex mcp login runbook`,
+    );
+    await user.click(within(dialog).getByRole('tab', { name: 'Cursor' }));
+    expect(
+      JSON.parse(within(dialog).getByLabelText('Cursor configuration').textContent ?? ''),
+    ).toEqual({ mcpServers: { runbook: { url: mcp } } });
+    await user.click(within(dialog).getByRole('tab', { name: 'Claude app' }));
+    expect(within(dialog).getByLabelText('Connector URL')).toHaveTextContent(mcp);
+    expect(within(dialog).getByRole('link', { name: 'therunbook-skill.zip' })).toHaveAttribute(
+      'href',
+      expect.stringMatching(/therunbook-skill\.zip$/),
+    );
+    await expectNoAxeViolations(dialog);
   });
 
   it('labels the health counts as a group', async () => {

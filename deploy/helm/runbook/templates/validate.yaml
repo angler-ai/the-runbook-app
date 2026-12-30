@@ -9,6 +9,9 @@
 {{- if eq $runner.sandbox.namespace .Release.Namespace }}
 {{- fail "runner.sandbox.namespace must be distinct from the release namespace" }}
 {{- end }}
+{{- if and (eq (include "runbook.sandboxIsolation" .) "standard") (ne $runner.sandbox.runtimeClass "gvisor") }}
+{{- fail "runner.sandbox.runtimeClass applies only when runner.sandbox.isolation is gvisor" }}
+{{- end }}
 {{- if and .Values.core.enabled (hasPrefix "http://" .Values.core.origin) (not $runner.developmentHTTP) }}
 {{- fail "runner.developmentHTTP is required when the core origin uses HTTP" }}
 {{- end }}

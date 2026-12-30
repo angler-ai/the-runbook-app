@@ -33,6 +33,8 @@ import {
   FieldError,
   FormSection,
   RunnerForm,
+  SaveWarnings,
+  type SaveWarning,
   ReviewBudgetChanges,
   increasedCaps,
   type CapChange,
@@ -69,6 +71,7 @@ export type Agent = {
   status: string;
   group_id: string;
   updated_at?: string;
+  warnings?: SaveWarning[];
   config?:
     | (Row & {
         instructions?: string;
@@ -926,6 +929,7 @@ export function AgentConfiguration({
           </Button>
         </div>
       )}
+      <SaveWarnings warnings={agent.warnings} />
       <Problem>{feedback?.error && feedback.text}</Problem>
       {!guided && feedback && !feedback.error && (
         <p role="status" className="text-sm text-success">

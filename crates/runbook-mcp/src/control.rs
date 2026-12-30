@@ -63,7 +63,8 @@ pub static ROUTES:&[Route]=&[
     route("run comment delete","change_run_comment","DELETE","/v1/executions/{execution_id}/comments/{comment_id}","Delete a comment at its current revision.",&["revision"],&[]),
     route("step reassign","reassign_step","POST","/v1/step-runs/{step_run_id}/reassign","Reassign a step at its current revision. Agents need everyday actions enabled and cannot reassign approvals.",&["to","revision"],&["reason"]),
     route("run record-result","record_late_result","POST","/v1/step-runs/{step_run_id}/overrides","Amend a timed-out step without running it again. Human project admins.",&["reason","outputs"],&["summary","verdict"]),
-    route("run test","test_runbook_draft","POST","/v1/runbooks/{runbook}/test-runs","Test a draft revision. A write-labelled agent host blocks the test before it starts. Agents need everyday actions enabled. Functions require the browser.",&["revision"],&["inputs","fields"]),
+    route("run test-check","check_runbook_draft_test","GET","/v1/runbooks/{runbook}/test-runs","List the steps a draft test would block because of their connections. Starts nothing. Agents need everyday actions enabled. Functions require the browser.",&[],&[]),
+    route("run test","test_runbook_draft","POST","/v1/runbooks/{runbook}/test-runs","Test a draft revision. A write-labelled agent host blocks the test before it starts. Other steps that need write access fail when reached. List them first with check_runbook_draft_test (runbook run test-check). Agents need everyday actions enabled. Functions require the browser.",&["revision"],&["inputs","fields"]),
     route("org assistant settings","get_assistant_settings","GET","/v1/orgs/{org}/assistant","Read assistant settings and the current ETag.",&[],&[]),
     route("org assistant update","update_assistant_settings","PUT","/v1/orgs/{org}/assistant","Set assistant settings using the current ETag and a complete settings object.",&["file","etag"],&[]),
     route("org assistant usage","get_assistant_usage","GET","/v1/orgs/{org}/assistant/usage","Read assistant spend by person for inclusive UTC dates.",&["from","to"],&[]),
@@ -325,8 +326,8 @@ impl Route {
         };
         let who = match self.command {
             "run record-result" | "function policy" => "a human project admin",
-            "step reassign" | "run test" | "run comment add" | "run comment edit"
-            | "run comment delete" => "a person with access to this runbook",
+            "step reassign" | "run test" | "run test-check" | "run comment add"
+            | "run comment edit" | "run comment delete" => "a person with access to this runbook",
             "token list" | "token revoke" => {
                 "the token owner or an administrator with tokens:manage"
             }

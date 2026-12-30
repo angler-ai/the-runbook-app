@@ -95,9 +95,10 @@ describe('execution list filters and paging', () => {
       'Duration',
     ]);
     expect(screen.getByRole('columnheader', { name: 'Duration' })).toHaveClass('text-right');
-    expect(screen.getByRole('searchbox', { name: 'Search runs' }).parentElement).toContainElement(
-      screen.getByRole('group', { name: 'Status filters' }),
-    );
+    // One search: it covers every run on the server, not only the loaded rows.
+    expect(screen.getAllByRole('searchbox')).toHaveLength(1);
+    expect(screen.getByRole('searchbox', { name: 'Search title or tags' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Status filters' })).toBeInTheDocument();
     expect(screen.getByText('First run').closest('table')).toHaveClass('max-md:stacked-table');
     expect(screen.getByText('First run').closest('td')).not.toHaveAttribute('data-label');
     expect(screen.getByRole('combobox', { name: 'Sort runs by column' })).toBeInTheDocument();

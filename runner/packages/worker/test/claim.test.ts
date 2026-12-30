@@ -498,3 +498,82 @@ it.each(['sr_step', 'inv_job'])('returns the slot and polls capacity without a f
   expect(failure).not.toHaveBeenCalled();
   await worker.close();
 });
+
+function deferred() {
+  let resolve = () => {};
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+it('reports a succeeded function while its sandbox closes, and keeps the slot until it has', async () => {
+  const f = fixture();
+  const gone = deferred();
+  const ended = deferred();
+  const cost = vi.fn(async () => ({}) as never);
+  const reported = deferred();
+  let timings: Record<string, number> | undefined;
+  const running = runClaim({ step_run_id: 'step', slot_id: 'slot', kind: 'function' }, { ...f.deps, cost,
+    destroySandbox: async () => { f.calls.push('sandbox.destroy'); await gone.promise; f.calls.push('sandbox.gone'); },
+    endClaim: async () => { f.calls.push('vault.end'); await ended.promise; f.calls.push('vault.ended'); },
+    release: async () => { f.calls.push('slot.release'); },
+    onReported: () => { f.calls.push('wake'); reported.resolve(); },
+    onTimings: (phases) => { timings = phases; },
+    async execute(ctx) {
+      ctx.registerSandbox('sandbox');
+      ctx.sandboxStarted();
+      return { status: 'succeeded', outputs: {}, evidence: [], logs: [], function: { protocol_version: 1, exit_code: 0 } };
+    },
+  }, new AbortController().signal);
+  await reported.promise;
+  await vi.waitFor(() => expect(f.calls).toContain('vault.end'));
+  expect(f.calls.slice(3)).toEqual(['sandbox.destroy', 'core.report', 'wake', 'vault.end']);
+  ended.resolve();
+  await vi.waitFor(() => expect(f.calls).toContain('vault.ended'));
+  expect(f.calls).not.toContain('slot.release');
+  gone.resolve();
+  await expect(running).resolves.toBe(true);
+  expect(f.calls.slice(-2)).toEqual(['sandbox.gone', 'slot.release']);
+  // Asking for the cost closes metering; the slot's release sends it instead.
+  expect(cost).not.toHaveBeenCalled();
+  expect(Object.keys(timings!)).toEqual(['claim_ms', 'execute_ms', 'report_ms', 'close_ms', 'total_ms']);
+});
+
+it.each([['function', 'failed', 'step'], ['step', 'succeeded', 'step'],
+  ['function', 'succeeded', 'sr_00000000001234567890123456']] as const)(
+  'waits for the sandbox to go before it reports a %s that %s as %s', async (kind, status, step) => {
+    const f = fixture();
+    await expect(runClaim({ step_run_id: step, slot_id: 'slot', kind }, { ...f.deps,
+      destroySandbox: async () => { await new Promise((resolve) => setTimeout(resolve, 5)); f.calls.push('sandbox.gone'); },
+      release: async () => { f.calls.push('slot.release'); },
+      async execute(ctx) {
+        ctx.registerSandbox('sandbox');
+        return { status, outputs: {}, evidence: [], logs: [] };
+      },
+    }, new AbortController().signal)).resolves.toBe(true);
+    expect(f.calls.slice(-3)).toEqual(['sandbox.gone', 'core.report', 'slot.release']);
+  });
+
+it('admits the next step as soon as one is reported', async () => {
+  const f = fixture();
+  const gone = deferred();
+  const queue = [{ step_run_id: 'one', slot_id: 'a', kind: 'function' as const }];
+  const admit = vi.fn(async () => ({ items: queue.splice(0) }));
+  const started: string[] = [];
+  const worker = admissionLoop(2, admit, (item, signal) => runClaim(item, { ...f.deps,
+    destroySandbox: () => gone.promise, release: async () => {}, onReported: worker.wake,
+    report: async (step) => { if (step === 'one') queue.push({ step_run_id: 'two', slot_id: 'b', kind: 'function' }); },
+    async execute(ctx) {
+      started.push(ctx.stepRunId);
+      ctx.registerSandbox(ctx.stepRunId);
+      return { status: 'succeeded', outputs: {}, evidence: [], logs: [] };
+    },
+  }, signal), () => undefined);
+  try {
+    await vi.waitFor(() => expect(started).toEqual(['one', 'two']));
+    // The first step still occupies the worker.
+    expect(admit).toHaveBeenNthCalledWith(2, 1);
+  } finally {
+    gone.resolve();
+    await worker.close();
+  }
+});

@@ -50,6 +50,33 @@ export function ReceiptsPage() {
   });
   const { canPublish: canResolve } = useFunctionAccess(project ?? '', enabled && Boolean(project));
   const visible = receipts.data?.pages.flatMap((page) => page.items) ?? [];
+  const statusFilter = !search.receipt && (
+    <label className="flex w-full items-center gap-2 text-sm sm:w-64">
+      Status
+      <select
+        className={nativeSelectClasses}
+        value={search.state ?? ''}
+        onChange={(event) => {
+          const state = event.target.value || undefined;
+          void navigate({ search: { ...search, state } });
+        }}
+      >
+        <option value="">All statuses</option>
+        {[
+          'reserved',
+          'sending',
+          'confirmed',
+          'completed',
+          'outcome_unknown',
+          'resolved_no_effect',
+        ].map((state) => (
+          <option key={state} value={state}>
+            {receiptLabel(state)}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
   return (
     <>
       <PageHeader
@@ -81,92 +108,59 @@ export function ReceiptsPage() {
               View all receipts
             </Link>
           )}
-          {!search.receipt && (
-            <label className="mb-3 flex w-full items-center gap-2 text-sm sm:w-72">
-              Status
-              <select
-                className={nativeSelectClasses}
-                value={search.state ?? ''}
-                onChange={(event) => {
-                  const state = event.target.value || undefined;
-                  void navigate({ search: { ...search, state } });
-                }}
-              >
-                <option value="">All statuses</option>
-                {[
-                  'reserved',
-                  'sending',
-                  'confirmed',
-                  'completed',
-                  'outcome_unknown',
-                  'resolved_no_effect',
-                ].map((state) => (
-                  <option key={state} value={state}>
-                    {receiptLabel(state)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {receipts.isPending && <p role="status">Loading receipts…</p>}
-          {receipts.isError && (
-            <ErrorState
-              title="Could not load receipts"
-              message={functionError(receipts.error)}
-              onRetry={() => void receipts.refetch()}
-            />
-          )}
-          {receipts.isSuccess &&
-            (visible.length || receipts.hasNextPage ? (
-              <Rows
-                label="Operation receipts"
-                table={{
-                  unsortable: ['Actions'],
-                  cursor: {
-                    hasMore: receipts.hasNextPage,
-                    loading: receipts.isFetchingNextPage,
-                    loadMore: () => void receipts.fetchNextPage(),
-                    label: 'Load more receipts',
-                  },
-                }}
-                columns={['Step', 'Status', 'Last change', 'Provider reference', 'Actions']}
-                rows={visible.map((receipt) => ({
-                  id: receipt.id,
-                  values: [receipt.node_id, receiptLabel(receipt.state), receipt.updated_at_ms],
-                  cells: [
-                    receipt.execution_id ? (
-                      <Link
-                        className={textLink}
-                        to="/x/$exe"
-                        params={{ exe: receipt.execution_id }}
-                      >
-                        {receipt.node_id}
-                      </Link>
-                    ) : (
-                      receipt.node_id
-                    ),
-                    <div>
-                      <StatusPill
-                        label={receiptLabel(receipt.state)}
-                        status={receiptTone(receipt.state)}
-                      />
-                      {receipt.resolution?.reason && (
-                        <p className="text-xs text-fg-muted">{receipt.resolution.reason}</p>
-                      )}
-                    </div>,
-                    new Date(receipt.updated_at_ms).toLocaleString(),
-                    receipt.provider_ref ?? 'None',
-                    canResolve && receipt.state === 'outcome_unknown' ? (
-                      <Button size="sm" variant="secondary" onClick={() => setSelected(receipt)}>
-                        Resolve
-                      </Button>
-                    ) : null,
-                  ],
-                }))}
-              />
-            ) : (
-              <p className="py-3 text-sm text-fg-muted">No receipts found.</p>
-            ))}
+          <Rows
+            filters={statusFilter}
+            label="Operation receipts"
+            table={{
+              unsortable: ['Actions'],
+              statusContent: receipts.isPending ? (
+                <p role="status">Loading receipts…</p>
+              ) : receipts.isError ? (
+                <ErrorState
+                  title="Could not load receipts"
+                  message={functionError(receipts.error)}
+                  onRetry={() => void receipts.refetch()}
+                />
+              ) : undefined,
+              emptyState: <p className="py-3 text-sm text-fg-muted">No receipts found.</p>,
+              cursor: {
+                hasMore: receipts.hasNextPage,
+                loading: receipts.isFetchingNextPage,
+                loadMore: () => void receipts.fetchNextPage(),
+                label: 'Load more receipts',
+              },
+            }}
+            columns={['Step', 'Status', 'Last change', 'Provider reference', 'Actions']}
+            rows={visible.map((receipt) => ({
+              id: receipt.id,
+              values: [receipt.node_id, receiptLabel(receipt.state), receipt.updated_at_ms],
+              cells: [
+                receipt.execution_id ? (
+                  <Link className={textLink} to="/x/$exe" params={{ exe: receipt.execution_id }}>
+                    {receipt.node_id}
+                  </Link>
+                ) : (
+                  receipt.node_id
+                ),
+                <div>
+                  <StatusPill
+                    label={receiptLabel(receipt.state)}
+                    status={receiptTone(receipt.state)}
+                  />
+                  {receipt.resolution?.reason && (
+                    <p className="text-xs text-fg-muted">{receipt.resolution.reason}</p>
+                  )}
+                </div>,
+                new Date(receipt.updated_at_ms).toLocaleString(),
+                receipt.provider_ref ?? 'None',
+                canResolve && receipt.state === 'outcome_unknown' ? (
+                  <Button size="sm" variant="secondary" onClick={() => setSelected(receipt)}>
+                    Resolve
+                  </Button>
+                ) : null,
+              ],
+            }))}
+          />
           {selected && (
             <ResolveReceipt
               project={project}

@@ -121,6 +121,30 @@ describe('function startup failures', () => {
         summary: expect.stringContaining(`cred_reader (${code})`), logs: [expect.stringContaining(`cred_reader (${code})`)] });
     });
 
+  it('releases connections together and names the one refused after the others settle', async () => {
+    const names = ['a', 'b', 'c', 'd', 'e'];
+    const many = structuredClone(claims) as typeof claims & { function: { execution: { connections: Record<string, { connection_id: string }> } } };
+    many.function.execution.connections = Object.fromEntries(names.map((name) => [name, { connection_id: `cred_${name}` }])) as never;
+    const open: string[] = [];
+    let active = 0;
+    let peak = 0;
+    const request = vi.fn(async (_service: string, _path: string, init: { body: { credential_id: string } }) => {
+      peak = Math.max(peak, ++active);
+      const id = init.body.credential_id;
+      await new Promise((resolve) => setTimeout(resolve, id === 'cred_b' ? 1 : 10));
+      active -= 1;
+      if (id === 'cred_b') throw new InternalError(403, undefined, 'release.not_allowed');
+      open.push(id);
+      return {};
+    });
+    const result = await executeFunction({ kind: 'function', signal: new AbortController().signal, capability: () => 'signed' } as never,
+      many as never, { request, functionArtifact: async () => ({ source, inputs: {}, input_schema: { type: 'object' },
+        output_schema: { type: 'object' }, operation: null }) } as never, { redact: (value: string) => value } as never, noDelay);
+    expect(result.summary).toContain('cred_b (release.not_allowed)');
+    expect(peak).toBe(4);
+    expect(open).toEqual(['cred_a', 'cred_c', 'cred_d']);
+  });
+
   it('reports a removed built-in pin as a terminal failure before execution', async () => {
     const { result, request } = await execute(new InternalError(403, undefined, 'sandbox.function_environment_retired'), 'sandbox-ctl');
     expect(request).toHaveBeenCalledTimes(2);

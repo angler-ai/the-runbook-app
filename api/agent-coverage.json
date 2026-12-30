@@ -1307,6 +1307,12 @@
     "caller": "any"
   },
   {
+    "operation": "get_v1_runbooks__rb__test-runs",
+    "cli": "runbook run test-check --json",
+    "mcp": "check_runbook_draft_test",
+    "caller": "opt_in"
+  },
+  {
     "operation": "post_v1_runbooks__rb__test-runs",
     "cli": "runbook run test --revision --json",
     "mcp": "test_runbook_draft",

@@ -8,6 +8,7 @@ import type { Delivery } from '@runbook/runner-shared/contracts/core';
 import type { GatewayTestRequest, ReleaseMaterial } from '@runbook/runner-shared/contracts/internal';
 import { VaultError } from '../errors.ts';
 import { apiKey } from './api-key.ts';
+import { awsKeys } from './aws-keys.ts';
 import { mcpBearer } from './mcp-bearer.ts';
 import { modelProvider } from './model-provider.ts';
 import { parseRequestPolicy } from '@runbook/runner-shared/request-policy';
@@ -25,6 +26,8 @@ export interface CredentialTypeImpl {
   binding(config: unknown, groups: Groups): Record<string, unknown>;
   /** The test request: always to a bound destination, with the material applied by the gateway. */
   testRequest(binding: Record<string, unknown>, config: unknown): GatewayTestRequest['request'];
+  /** For a type whose secret has parts: checks the sealed value and names its parts for the gateway. */
+  releaseFields?(value: string): Record<string, string>;
 }
 
 const mcpOAuth: CredentialTypeImpl = {
@@ -34,7 +37,7 @@ const mcpOAuth: CredentialTypeImpl = {
   binding: (config, groups) => oauthBinding(record(config), canonicalGroups(groups)),
 };
 
-const TYPES = new Map<string, CredentialTypeImpl>([apiKey, secret, modelProvider, mcpBearer, mcpOAuth, googleIdentity].map((t) => [t.type, t]));
+const TYPES = new Map<string, CredentialTypeImpl>([apiKey, secret, modelProvider, mcpBearer, mcpOAuth, googleIdentity, awsKeys].map((t) => [t.type, t]));
 
 export function registerType(impl: CredentialTypeImpl): void {
   TYPES.set(impl.type, impl);
@@ -75,7 +78,8 @@ export function credentialBinding(type: string, config: unknown, groups: Groups)
   return { ...binding, secret_source: secretManagerReference(source) };
 }
 
-/** Material for a release: the secret fields, by name. */
-export function material(fields: Record<string, string>): ReleaseMaterial {
-  return { fields };
+/** Material for a release: the opened secret field, or its parts, by name. */
+export function material(type: string, field: string, value: Buffer): ReleaseMaterial {
+  const text = value.toString('utf8');
+  return { fields: typeImpl(type).releaseFields?.(text) ?? { [field]: text } };
 }

@@ -128,19 +128,23 @@ pub struct FunctionContract {
     pub connections: Vec<String>,
 }
 
+/// A normalized project-relative path, which Git sync can write in a project
+/// folder. A leading `./` is accepted in source, and removed here.
+pub fn project_path(reference: &str) -> Option<&str> {
+    let path = reference.strip_prefix("./").unwrap_or(reference);
+    let valid = path.len() <= 4096
+        && !path.contains(['\\', ':', '?', '#', '%'])
+        && !path.chars().any(char::is_control)
+        && !path
+            .split('/')
+            .any(|segment| matches!(segment, "" | "." | ".."));
+    valid.then_some(path)
+}
+
 /// Validate a normalized, project-relative library reference. A leading `./`
 /// is accepted in source, and removed when comparing provenance.
 pub fn function_path(reference: &str) -> Option<(&str, &str, RuntimeFamily)> {
-    let path = reference.strip_prefix("./").unwrap_or(reference);
-    if path.len() > 4096
-        || path.contains(['\\', ':', '?', '#', '%'])
-        || path.chars().any(char::is_control)
-        || path
-            .split('/')
-            .any(|segment| segment.is_empty() || segment == "." || segment == "..")
-    {
-        return None;
-    }
+    let path = project_path(reference)?;
     let (name, extension) = path.rsplit('/').next()?.rsplit_once('.')?;
     if name.is_empty() || name == "." || name == ".." {
         return None;

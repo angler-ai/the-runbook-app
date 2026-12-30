@@ -9,7 +9,7 @@ import { ProposalDetail } from '../functions/PublishProposalsPage';
 import { Review } from '../git/GitReviewPage';
 import { Proposals } from '../agents/Proposals';
 import { useRunnerStatus } from '../runner/api';
-import { safeUrl } from './AssistantMarkdown';
+import { safeUrl } from '../../lib/appUrl';
 import type { Approval } from './types';
 
 function Step({ execution, id }: { execution: string; id: string }) {

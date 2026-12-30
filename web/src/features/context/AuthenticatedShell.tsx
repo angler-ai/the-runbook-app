@@ -9,7 +9,7 @@ import {
   useRouterState,
 } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ApiError } from '../../api/client';
 import { endSession, onSessionEnd } from '../../api/session-end';
 import { tokenStore } from '../../api/token-store';
@@ -47,6 +47,7 @@ import {
   type BreadcrumbItem,
   type SidebarNavItem,
 } from '../../ui/layout';
+import { AppNavigation } from '../../ui/AppLink';
 import { Button } from '../../ui/primitives/button';
 import type { ProjectView } from '../../api/hooks';
 import { ProjectGate } from './ProjectGate';
@@ -804,11 +805,15 @@ export function projectRoute(id: string) {
 }
 
 export function AuthenticatedShell({ children }: { children?: ReactNode }) {
+  const navigate = useNavigate();
+  const follow = useCallback((href: string) => void navigate({ href }), [navigate]);
   return (
-    <OrgProvider>
-      <AssistantHost>
-        <ShellChrome>{children}</ShellChrome>
-      </AssistantHost>
-    </OrgProvider>
+    <AppNavigation.Provider value={follow}>
+      <OrgProvider>
+        <AssistantHost>
+          <ShellChrome>{children}</ShellChrome>
+        </AssistantHost>
+      </OrgProvider>
+    </AppNavigation.Provider>
   );
 }

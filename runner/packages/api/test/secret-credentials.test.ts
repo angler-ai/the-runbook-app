@@ -40,6 +40,10 @@ it('only a person who is a project admin can turn on a real value', async () => 
   await expect(checkEnvValues(apiKey, owner, 'p', undefined, config)).rejects.toMatchObject({
     status: 422, code: 'agent.env_value_unsupported',
   });
+  const awsKeys = { query: async () => ({ rows: [{ id: 'sec', type: 'aws-keys' }] }) } as unknown as pg.PoolClient;
+  await expect(checkEnvValues(awsKeys, owner, 'p', undefined, config)).rejects.toMatchObject({
+    status: 422, code: 'agent.env_value_unsupported',
+  });
 });
 
 it('validates secret file paths and modes before saving an environment', () => {

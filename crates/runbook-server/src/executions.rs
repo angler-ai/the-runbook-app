@@ -28,6 +28,25 @@ pub struct PostgresExecutionBackend {
 }
 
 impl PostgresExecutionBackend {
+    /// The project's agents, pinned for a private test of one draft.
+    async fn draft_test(
+        &self,
+        scope: &TenantScope,
+        root: ExecutionId,
+        revision: u64,
+    ) -> Result<runbook_engine::DraftTest, Error> {
+        use runbook_core::agent_directory::AgentDirectory;
+        let agents = runbook_store_postgres::PostgresRunners::new(self.config.clone())
+            .project_agents(&scope.org_id, &scope.project_id)
+            .await
+            .map_err(|_| Error::new(503, "directory.unavailable"))?;
+        Ok(runbook_engine::DraftTest {
+            root,
+            revision,
+            expires_at_ms: i64::MAX,
+            agents,
+        })
+    }
     async fn rerun_source(
         &self,
         scope: &TenantScope,
@@ -149,7 +168,6 @@ impl ExecutionBackend for PostgresExecutionBackend {
         scope: &TenantScope,
         d: runbook_api::executions::DraftInvocation,
     ) -> Result<ExecutionView, Error> {
-        use runbook_core::agent_directory::AgentDirectory;
         if !crate::v06_formats_enabled() {
             return Err(Error::new(409, "test.disabled"));
         }
@@ -197,16 +215,7 @@ impl ExecutionBackend for PostgresExecutionBackend {
         )
         .await
         .map_err(start_error)?;
-        let agents = runbook_store_postgres::PostgresRunners::new(self.config.clone())
-            .project_agents(&scope.org_id, &scope.project_id)
-            .await
-            .map_err(|_| Error::new(503, "directory.unavailable"))?;
-        let test = runbook_engine::DraftTest {
-            root: d.id,
-            revision: d.revision,
-            expires_at_ms: i64::MAX,
-            agents,
-        };
+        let test = self.draft_test(scope, d.id, d.revision).await?;
         let compiled = runbook_spec::restore(&seal.snapshot)
             .map_err(|_| Error::new(503, "execution.snapshot_invalid"))?;
         if let Some(problem) = test.write_host(compiled.ir()) {
@@ -220,6 +229,21 @@ impl ExecutionBackend for PostgresExecutionBackend {
             .await
             .map_err(start_error)?;
         initial_outcome(&store, scope, outcome).await
+    }
+
+    async fn check_test(
+        &self,
+        scope: &TenantScope,
+        snapshot: &[u8],
+    ) -> Result<Vec<runbook_model::DraftTestBlock>, Error> {
+        if !crate::v06_formats_enabled() {
+            return Err(Error::new(409, "test.disabled"));
+        }
+        let compiled = runbook_spec::restore(snapshot)
+            .map_err(|_| Error::new(503, "execution.snapshot_invalid"))?;
+        let id = "exe_00000000000000000000000000".parse().expect("fixed id");
+        let test = self.draft_test(scope, id, 0).await?;
+        Ok(test.blocked_steps(compiled.ir()))
     }
 
     async fn comments(

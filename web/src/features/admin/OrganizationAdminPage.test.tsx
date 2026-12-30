@@ -130,7 +130,7 @@ function setupHandlers(me = meOwner) {
   );
 }
 
-function renderPage() {
+function renderPage(props: Parameters<typeof OrganizationAdminPage>[0] = {}) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -138,7 +138,7 @@ function renderPage() {
     <QueryClientProvider client={queryClient}>
       <OrgProvider>
         <TestRouter>
-          <OrganizationAdminPage />
+          <OrganizationAdminPage {...props} />
         </TestRouter>
       </OrgProvider>
     </QueryClientProvider>,
@@ -616,6 +616,40 @@ describe('OrganizationAdminPage', () => {
     expect(screen.queryByRole('button', { name: /new service token/i })).not.toBeInTheDocument();
 
     await expectNoAxeViolations(container);
+  });
+});
+
+describe('a link to a tab this person cannot see', () => {
+  const withoutScope = {
+    ...meOwner,
+    credential: { ...meOwner.credential, scopes: ['runbooks:read'] },
+  };
+
+  it.each(['slack-apps', 'runners', 'audit', 'no-such-tab'])(
+    'opens Members for %s',
+    async (tab) => {
+      tokenStore.set('trb_pat_no_admin');
+      setupHandlers(withoutScope);
+      server.use(http.get('*/v1/orgs/:org/runner', () => HttpResponse.json({ status: 'none' })));
+      renderPage({ search: { tab } });
+      await waitFor(() =>
+        expect(screen.getByRole('tab', { name: /members/i })).toHaveAttribute(
+          'aria-selected',
+          'true',
+        ),
+      );
+      expect(screen.getByRole('tabpanel')).toHaveTextContent(/manage organization settings/);
+    },
+  );
+
+  it('opens Slack apps for someone who can see it', async () => {
+    tokenStore.set('trb_pat_owner');
+    setupHandlers(meOwner);
+    renderPage({ search: { tab: 'slack-apps' } });
+    expect(await screen.findByRole('tab', { name: 'Slack apps' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
   });
 });
 

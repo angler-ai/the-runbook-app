@@ -11,7 +11,8 @@ import { readToolCalls, type ArchiveReader } from '../retention/read.ts';
 import { authorize } from '../authorize.ts';
 import type { PublicRequest } from '../server.ts';
 import { checkAnthropicVaultItems } from './anthropic-vaults.ts';
-import { checkProviderKind, loadCeiling, saveAgentVersionInTransaction, validateEgress, type AgentConfig } from './agents.ts';
+import { checkAwsSandbox, checkProviderKind, loadCeiling, saveAgentVersionInTransaction, validateEgress, type AgentConfig } from './agents.ts';
+import { agentWarnings } from './egress-warnings.ts';
 import { applyEnvironment } from './environment-agent.ts';
 import { createProposal } from './proposals.ts';
 
@@ -143,7 +144,9 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
          LEFT JOIN groups g ON g.group_id = a.group_id
          WHERE a.project_id = $1 AND ($2::text IS NULL OR a.id = $2) ORDER BY a.name LIMIT 1000`, [projectId, id ?? null],
       );
-      return id ? { body: result.rows[0] ?? absent() } : { body: { items: result.rows } };
+      if (!id) return { body: { items: result.rows } };
+      const agent = result.rows[0] ?? absent();
+      return { body: { ...agent, ...await agentWarnings(pool, agent.group_id, agent.config) } };
     }
 
     if ((operation === 'pause' && method === 'POST') || method === 'DELETE') {
@@ -191,6 +194,7 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
     const changesBudget = !id || 'connection_limits' in input || 'limits' in input || 'environment_id' in input;
     if (!preview && changesBudget && (claims.principal !== 'human' || !claims.session_hash)) denied();
 
+    let written: { group: string; config: AgentConfig } | undefined;
     const write = async (client: pg.PoolClient) => {
       const { rows: [current] } = id ? await client.query<StoredAgent>(
         `SELECT a.current_version_id, a.id, a.name, a.description, a.group_id, a.status, v.config, v.ceiling
@@ -255,6 +259,7 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
           'a secret without hosts requires a project admin to enable real-value delivery into a sandbox variable or file');
       }
       await applyEnvironment(client, claims.org_id, input, current?.config, config, action !== 'widen');
+      await checkAwsSandbox(client, claims.org_id, group, config);
       config.egress = validateEgress(config.egress);
       let ceiling = current?.ceiling;
       if (action === 'widen' || !ceiling) {
@@ -277,10 +282,12 @@ export function agentResources(pool: pg.Pool, sync: () => Promise<void>, directo
             on ? 'credential.env_value_enabled' : 'credential.env_value_disabled', credentialId,
             JSON.stringify({ agent_id: agentId, project_id: projectId, version_id: version.id })]);
       }
+      written = { group, config };
       return { id: agentId, version_id: version.id, version: version.version };
     };
-    const saved = transaction ? await write(transaction) : await withTransaction(pool, write);
-    if (!transaction) await sync();
-    return { status: id ? 200 : 201, body: saved };
+    if (transaction) return { status: id ? 200 : 201, body: await write(transaction) };
+    const saved = await withTransaction(pool, write);
+    await sync();
+    return { status: id ? 200 : 201, body: { ...saved, ...(written && await agentWarnings(pool, written.group, written.config)) } };
   };
 }

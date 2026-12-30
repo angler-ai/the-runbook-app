@@ -77,6 +77,14 @@ pub trait ExecutionBackend {
     ) -> impl Future<Output = Result<ExecutionView, ExecutionApiError>> {
         async { Err(ExecutionApiError::new(409, "test.disabled")) }
     }
+    /// The steps a test of this draft would block, without starting it.
+    fn check_test(
+        &self,
+        _scope: &TenantScope,
+        _snapshot: &[u8],
+    ) -> impl Future<Output = Result<Vec<runbook_model::DraftTestBlock>, ExecutionApiError>> {
+        async { Err(ExecutionApiError::new(409, "test.disabled")) }
+    }
 
     fn comments(
         &self,

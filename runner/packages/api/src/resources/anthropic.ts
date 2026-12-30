@@ -22,8 +22,8 @@ import { HttpError, type Route, type RouteContext } from '@runbook/runner-shared
 import { findSecretShapedValues } from '@runbook/runner-shared/secret-shape';
 import type { RunnerStates } from '../installation-heartbeat.ts';
 import { reconcile, settle } from '../ledger/settle.ts';
-import { sharedWith, validateEgress, type AgentConfig } from './agents.ts';
-import { environmentKeyProblem, environmentPin, SHARED_WITH_NO_PROJECT } from './environments.ts';
+import { awsCredentials, sharedWith, validateEgress, type AgentConfig } from './agents.ts';
+import { environmentKeyProblem, environmentPin, sandboxImage, SHARED_WITH_NO_PROJECT } from './environments.ts';
 import { allowsCredential, credentialLabels } from './gateway.ts';
 import { verifyModelProfile } from './profile-verification.ts';
 import { stepVaults } from './anthropic-vaults.ts';
@@ -310,7 +310,7 @@ export function anthropicResources(options: Options): Route[] {
         max_cost_usd: slot.max_cost_usd === null ? config.limits.max_cost_usd
           : Math.min(Number(slot.max_cost_usd), config.limits.max_cost_usd ?? Infinity) },
       size: config.sandbox?.size ?? environment.size, has_mcp: !decision && Boolean(config.mcp?.length),
-      environment: { image: decision ? null : pinned.image_digest, has_setup: !decision && Boolean(environment.setup) },
+      environment: { image: decision ? null : await sandboxImage(pool, orgId, pinned), has_setup: !decision && Boolean(environment.setup) },
     };
     return {
       profile_verification: selected.verification,
@@ -349,6 +349,9 @@ export function anthropicResources(options: Options): Route[] {
       mcp_vault_servers: vaults.mcp_vault_servers,
       // What the synced agent declares (its ceiling, the same for every step of this version); sessions narrow it.
       agent_vault_servers: await agentVaultServers(pool, orgId, claims.project_id, config, selected.provider_id),
+      // Cloud sandboxes bypass the gateway, so nothing could sign for these.
+      ...(sandbox !== 'self_hosted' && { unsigned_aws_credentials: await awsCredentials(pool, orgId,
+        credentials.filter(({ delivery }) => delivery === 'proxy').map(({ credential_id }) => credential_id)) }),
       // A self-hosted sandbox can't use these: the coordinator fails such a step before its session.
       vault_env_credentials: decision ? [] : await vaultEnvCredentials(pool, orgId, config, vaults.vault_ids),
     };

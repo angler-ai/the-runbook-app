@@ -1,7 +1,8 @@
 import type { Delivery, Label } from './contracts/core.ts';
+import { AWS_SERVICES } from './aws-services.ts';
 import { CREDENTIAL_ENV } from './credential-source.ts';
 
-export type CredentialType = 'api-key' | 'secret' | 'model-provider' | 'mcp-bearer' | 'mcp-oauth' | 'google-identity';
+export type CredentialType = 'api-key' | 'secret' | 'model-provider' | 'mcp-bearer' | 'mcp-oauth' | 'google-identity' | 'aws-keys';
 
 export interface ConfigFieldSpec {
   name: string;
@@ -119,6 +120,22 @@ export const CREDENTIAL_TYPES: Record<CredentialType, CredentialTypeManifest> = 
     defaultDelivery: 'proxy',
     defaultLabel: 'destructive',
     test: 'Sends the test request to the first host. A {} in the path is replaced by the value; without one, Test only checks that the host answers.',
+  },
+  'aws-keys': {
+    type: 'aws-keys',
+    title: 'AWS keys',
+    description: 'An IAM user access key for the AWS CLI, functions and curl. The keys stay in the vault, and the gateway signs each request.',
+    configFields: [
+      { name: 'regions', label: 'Regions', kind: 'string-list', required: true, help: 'e.g. us-east-1. Standard AWS regions only.' },
+      { name: 'services', label: 'AWS services', kind: 'string-list', required: true, options: AWS_SERVICES.map(({ id }) => id),
+        help: 'The gateway allows only these services, in these regions.' },
+    ],
+    secretFields: [{ name: 'keys', label: 'Access key ID and secret access key' }],
+    bindingFields: ['regions', 'services'],
+    deliveries: ['proxy'],
+    defaultDelivery: 'proxy',
+    defaultLabel: 'destructive',
+    test: 'Asks AWS STS who the keys belong to (GetCallerIdentity).',
   },
   'model-provider': {
     type: 'model-provider',

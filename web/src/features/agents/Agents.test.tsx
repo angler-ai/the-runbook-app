@@ -52,6 +52,28 @@ test('explains the credential requirement on the egress allow-list', () => {
   );
 });
 
+test('warns about a saved host that the organization does not allow', () => {
+  const message = "The organization doesn't allow api.example, so requests to it are blocked.";
+  render(
+    <AgentConfiguration
+      agent={{
+        id: 'agent',
+        name: 'checker',
+        description: '',
+        status: 'active',
+        group_id: 'g',
+        warnings: [{ code: 'egress.host_not_allowed', message }],
+      }}
+      canEdit
+      admin
+      groups={[{ id: 'g', name: 'Default' }]}
+      profiles={[]}
+      save={async () => {}}
+    />,
+  );
+  expect(screen.getByRole('status')).toHaveTextContent(message);
+});
+
 test('publishes checked tools only after their named credential grant is selected', async () => {
   const save = vi.fn(async () => {});
   const credential: Credential = {

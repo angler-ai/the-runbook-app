@@ -21,6 +21,8 @@ export interface ExecutionContext {
   capability(): string;
   registerSandbox(id: string): void;
   sandboxStarted(): void;
+  /** Adds a phase's duration to the attempt's timing log. */
+  timed?(phase: string, ms: number): void;
 }
 
 export interface ClaimDependencies {
@@ -39,11 +41,18 @@ export interface ClaimDependencies {
   logs?(step: string, claim: Claim, logs: string[], signal: AbortSignal): Promise<void>;
   execute(ctx: ExecutionContext): Promise<Outcome>;
   onCapacityWait?(): void;
+  /** The core accepted the outcome; the sandbox and slot may still be closing. */
+  onReported?(): void;
+  /** Phase durations of a finished attempt, in milliseconds. */
+  onTimings?(timings: Record<string, number>): void;
   heartbeatMs?: number;
   endClaim?(capability: string): Promise<void>;
   onSlotReleaseFailure?(error: unknown): void;
   onSandboxTeardownFailure?(error: unknown): void;
 }
+
+/** The core gives a function draft test a step ID with this prefix. */
+const DRAFT_TEST_STEP = 'sr_0000000000';
 
 function staleClaim(error: unknown) {
   const { code } = (error ?? {}) as { code?: string };
@@ -68,6 +77,10 @@ export async function runClaim(item: Admission, deps: ClaimDependencies, shutdow
   let outcomeUnknown = false;
   let reported: SlotOutcome | undefined;
   let stop: (() => Promise<void>) | undefined;
+  let teardown: Promise<boolean> | undefined;
+  const timings: Record<string, number> = {};
+  const startedAt = performance.now();
+  const timed = (phase: string, ms: number) => { timings[`${phase}_ms`] = Math.round(ms); };
   const lease = new AbortController();
   const signal = AbortSignal.any([shutdown, lease.signal]);
   async function destroy() {
@@ -112,6 +125,7 @@ export async function runClaim(item: Admission, deps: ClaimDependencies, shutdow
       expiresAt = next.expiresAt;
     };
     await refresh(signal);
+    timed('claim', performance.now() - startedAt);
     stop = superviseLease(deps.heartbeatMs ?? HEARTBEAT_MS, () => expiresAt, lease.signal, async (tick) => {
       await deps.heartbeat(step, held, tick);
       await refresh(tick);
@@ -119,14 +133,23 @@ export async function runClaim(item: Admission, deps: ClaimDependencies, shutdow
     // `executed` means this attempt has an outcome to report. An executor
     // that returns after the signal aborted (shutdown) produced none, so its
     // claim is handed back below instead of waiting for the lease to lapse.
+    const executing = performance.now();
     const outcome = await whileActive(signal, () => deps.execute({
-      stepRunId: step, kind: item.kind, claim: held, signal, capability: () => capability!,
+      stepRunId: step, kind: item.kind, claim: held, signal, capability: () => capability!, timed,
       registerSandbox(id) { signal.throwIfAborted(); sandbox = id; },
       sandboxStarted() { signal.throwIfAborted(); sandboxReady = true; },
     }));
     executed = true;
-    const destroyed = await destroy();
-    const cost = item.kind !== 'decision' && destroyed && capability && deps.cost
+    const reporting = performance.now();
+    timed('execute', reporting - executing);
+    teardown = destroy();
+    // A function that succeeded left no process behind: its launcher ends every
+    // descendant before it exits. Its report need not wait for the sandbox to
+    // go. The slot still does, and its release sends the cost to the core. Any
+    // other outcome may leave code running, so its report waits for teardown.
+    // So does a draft test: the core keeps only the cost its report carries.
+    const early = item.kind === 'function' && outcome.status === 'succeeded' && !step.startsWith(DRAFT_TEST_STEP);
+    const cost = !early && await teardown && item.kind !== 'decision' && capability && deps.cost
       ? await deps.cost(slot, capability, lease.signal).catch(() => undefined) : undefined;
     let report = { ...outcome, ...(cost && { cost }) };
     let idempotencyKey = randomUUID();
@@ -142,6 +165,8 @@ export async function runClaim(item: Admission, deps: ClaimDependencies, shutdow
         }
         reported = { claim_id: held.id, generation: held.generation, status: report.status,
           idle_stop: report.status === 'failed' && outcome.summary === 'idle' };
+        timed('report', performance.now() - reporting);
+        deps.onReported?.();
         return true;
       } catch (error) {
         if (error instanceof CoreError) {
@@ -185,8 +210,12 @@ export async function runClaim(item: Admission, deps: ClaimDependencies, shutdow
     // Stop model and tool work before issuing any teardown requests.
     lease.abort();
     await stop?.();
-    if (capability && deps.endClaim) await deps.endClaim(capability).catch(() => undefined);
-    const sandboxStopped = await destroy();
+    const closing = performance.now();
+    const [sandboxStopped] = await Promise.all([
+      (async () => { await teardown; return destroy(); })(),
+      capability && deps.endClaim?.(capability).catch(() => undefined),
+    ]);
+    timed('close', performance.now() - closing);
     // A missing listener ends this attempt even though its core claim may
     // still be valid. For an ambiguous write, release only after teardown
     // so the step can wait for an operator without an active dispatcher.
@@ -210,5 +239,7 @@ export async function runClaim(item: Admission, deps: ClaimDependencies, shutdow
         }
       }
     }
+    timed('total', performance.now() - startedAt);
+    if (reported) deps.onTimings?.(timings);
   }
 }

@@ -136,7 +136,7 @@ export function RunbookMemoryTab({
 
         {userCanWrite ? (
           <Button onClick={() => setCreateOpen(true)}>
-            <Plus className="mr-1.5 size-4" aria-hidden="true" />
+            <Plus className="size-4" aria-hidden="true" />
             New memory
           </Button>
         ) : null}
@@ -177,7 +177,7 @@ export function RunbookMemoryTab({
               </Button>
             ) : userCanWrite ? (
               <Button onClick={() => setCreateOpen(true)}>
-                <Plus className="mr-1.5 size-4" aria-hidden="true" />
+                <Plus className="size-4" aria-hidden="true" />
                 New memory
               </Button>
             ) : undefined

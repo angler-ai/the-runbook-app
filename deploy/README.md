@@ -355,11 +355,11 @@ Before you register, check these:
   public host name, a tunnel that gives you a public https name works,
   for example a Cloudflare Tunnel to `http://127.0.0.1:8090`.
 - **`RUNNER_VERSION`** is the runner release you run, the `version` in
-  `runner/package.json` for a local build (for example `0.8.1`).
+  `runner/package.json` for a local build (for example `0.8.2`).
 
 ```sh
 export COMPOSE_PROJECT_NAME=runbook
-export RUNNER_VERSION=0.8.1
+export RUNNER_VERSION=0.8.2
 export RUNNER_IMAGE="runbook-runner:$RUNNER_VERSION"
 export RUNNER_SANDBOX_IMAGE="runbook-sandbox:$RUNNER_VERSION"
 docker build -f runner/Dockerfile -t "$RUNNER_IMAGE" .
@@ -499,7 +499,8 @@ it returns a `proposal_id`.
 
 Use `runbook runner credential types` to list config and secret fields.
 `runbook runner credential set CREDENTIAL FIELD` takes `key` for `api-key`,
-`api_key` for `model-provider`, and `token` for `mcp-bearer`. Keep secret
+`api_key` for `model-provider`, `token` for `mcp-bearer`, and `keys` for
+`aws-keys` (a prompt for each half of the AWS access key). Keep secret
 values out of metadata files. See [sealed entry](#credential-rotation-from-the-cli)
 for the prompt and standard input options.
 

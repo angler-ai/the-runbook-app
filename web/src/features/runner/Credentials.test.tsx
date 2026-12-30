@@ -686,3 +686,80 @@ it('renders optional hosts and a multiline secret field', () => {
     'api.example.com',
   ]);
 });
+
+const openAws = () => {
+  open(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Add credential' }));
+  fireEvent.change(screen.getByLabelText('Credential type'), { target: { value: 'aws-keys' } });
+  fireEvent.change(screen.getByLabelText('Name', { selector: '[name=name]' }), {
+    target: { value: 'aws' },
+  });
+  fireEvent.change(screen.getByLabelText('Regions'), { target: { value: 'us-east-1' } });
+};
+const awsKeys = {
+  access_key_id: 'AKIAIOSFODNN7EXAMPLE',
+  secret_access_key: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+};
+
+it('picks AWS services from a searchable list and binds their exact hosts', () => {
+  openAws();
+  expect(screen.getByLabelText('CloudWatch Logs')).toBeChecked();
+  expect(screen.getByLabelText('IAM')).not.toBeChecked();
+  fireEvent.change(screen.getByLabelText('Search AWS services'), { target: { value: 'iam' } });
+  expect(screen.getByLabelText('CloudWatch Logs')).not.toBeVisible();
+  fireEvent.click(screen.getByLabelText('IAM'));
+  const form = screen.getByRole('button', { name: 'Save credential' }).closest('form')!;
+  const destination = formDestination(new FormData(form), CREDENTIAL_TYPES['aws-keys']);
+  // Services the search hides keep their choice.
+  expect(destination.config.services).toEqual(expect.arrayContaining(['iam', 'logs', 'ec2']));
+  expect(destinationBinding(destination).hosts).toEqual(
+    expect.arrayContaining(['iam.amazonaws.com', 'logs.us-east-1.amazonaws.com']),
+  );
+  expect(screen.getByLabelText('Bound destination')).toHaveTextContent('iam.amazonaws.com');
+  fireEvent.change(screen.getByLabelText('Regions'), {
+    target: { value: 'us-east-1, cn-north-1' },
+  });
+  expect(() => formDestination(new FormData(form), CREDENTIAL_TYPES['aws-keys'])).toThrow(
+    /standard AWS region names/,
+  );
+});
+
+it('seals both AWS key halves as one value and never sends them to the runner', async () => {
+  openAws();
+  request.mockRejectedValueOnce(new Error('stopped after create'));
+  const secret = screen.getByLabelText('Secret access key');
+  expect(secret).toHaveAttribute('type', 'password');
+  fireEvent.change(screen.getByLabelText('Access key ID'), {
+    target: { value: 'ASIAIOSFODNN7EXAMPLE' },
+  });
+  fireEvent.change(secret, { target: { value: awsKeys.secret_access_key } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save credential' }));
+  expect(await screen.findByText(/Temporary keys \(ASIA...\) are not supported/)).toBeVisible();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('replaces saved AWS keys only as a pair', async () => {
+  listed = {
+    ...row,
+    type: 'aws-keys',
+    delivery: ['proxy'],
+    config: { regions: ['us-east-1'], services: ['logs'] },
+  };
+  request.mockResolvedValue(listed);
+  open();
+  expect(screen.getByLabelText('EC2 and VPC')).not.toBeChecked();
+  const id = screen.getByLabelText('Replace access key id (optional)');
+  const secret = screen.getByLabelText('Replace secret access key (optional)');
+  fireEvent.change(id, { target: { value: awsKeys.access_key_id } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save credential' }));
+  expect(await screen.findByText('Secret access key is required.')).toBeVisible();
+  expect(request).not.toHaveBeenCalled();
+  fireEvent.change(id, { target: { value: awsKeys.access_key_id } });
+  fireEvent.change(secret, { target: { value: awsKeys.secret_access_key } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save credential' }));
+  await waitFor(() => expect(seal).toHaveBeenCalled());
+  expect(seal.mock.calls[0]![3]).toEqual({ keys: JSON.stringify(awsKeys) });
+  expect(JSON.stringify(request.mock.calls)).not.toContain(awsKeys.secret_access_key);
+  await waitFor(() => expect(secret).toHaveValue(''));
+  expect(id).toHaveValue('');
+});

@@ -56,6 +56,7 @@ export function checkAuthority(host: string, servername: string | undefined, hea
   if (!servername || !header || servername.toLowerCase() !== host || connectHost(header) !== host) deny();
 }
 
-export function checkMethod(access: HostAccess, method: string): void {
-  if (method === 'CONNECT' || method === 'TRACE' || (access === 'read' && !['GET', 'HEAD', 'OPTIONS'].includes(method))) deny();
+export function checkMethod(access: HostAccess, method: string, readOnly: () => never = deny): void {
+  if (method === 'CONNECT' || method === 'TRACE') deny();
+  if (access === 'read' && !['GET', 'HEAD', 'OPTIONS'].includes(method)) readOnly();
 }

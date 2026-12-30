@@ -4,10 +4,12 @@ mod rich;
 use regex::Regex;
 pub use rich::{Message, reply_messages, rich_messages};
 use std::sync::LazyLock;
-static EMAIL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)[\w.%+-]+@[\w.-]+\.[a-z]{2,}").unwrap());
+// Markdown can escape punctuation with a backslash, and Slack hides it.
+static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:\w|\\?[_.%+-])+\\?@(?:\w|\\?[_.-])+\\?\.[a-z]{2,}").unwrap()
+});
 static PHONE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\+[0-9][0-9 .()-]{7,}[0-9]|(?:\b1[- .]?)?(?:\([0-9]{3}\)[- .]?|\b[0-9]{3}[- .])[0-9]{3}[- .][0-9]{4}\b").unwrap()
+    Regex::new(r"\\?\+[0-9](?:[0-9 ]|\\?[.()-]){7,}[0-9]|(?:\b1(?: |\\?[-.])?)?(?:\\?\([0-9]{3}\\?\)(?: |\\?[-.])?|\b[0-9]{3}(?: |\\?[-.]))[0-9]{3}(?: |\\?[-.])[0-9]{4}\b").unwrap()
 });
 static INLINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"`[^`]*`|\[([^\]\n]+)\]\((https?://[^\s|<>]+)\)|(?i)@(channel|here|everyone)\b")

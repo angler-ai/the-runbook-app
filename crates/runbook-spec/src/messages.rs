@@ -87,6 +87,7 @@ pub fn message_for(code: &str, path: &str) -> String {
             format!("A function step cannot use the step type or field at {path}.")
         }
         "spec.function_path" => format!("Use a normalized relative .py or .ts path at {path}."),
+        "spec.skill_path" => format!("Use a path inside the project folder at {path}."),
         "spec.function_alias_invalid" => format!("Use a nonempty literal alias at {path}."),
         "spec.function_alias_limit" => "A runbook can declare up to 32 function aliases.".into(),
         "spec.function_alias_unresolved" => {

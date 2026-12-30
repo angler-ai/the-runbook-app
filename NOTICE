@@ -14,3 +14,11 @@ The Runbook is licensed in two parts (see LICENSING.md):
 
 vendor/cel-core is a modified copy of cel-core (MIT OR Apache-2.0); its
 licenses and provenance are in that directory.
+
+The runner sandbox image (runner/sandbox.Dockerfile) includes the AWS CLI,
+Copyright Amazon.com, Inc. or its affiliates, unmodified except that its
+command completer, autocomplete index and examples are removed (Apache
+License 2.0). The licenses of the software in it are in
+/usr/share/doc/aws-cli/THIRD_PARTY_LICENSES in the image. The request
+signing test vectors in runner/packages/gateway/test/fixtures were computed
+with botocore (Apache License 2.0).

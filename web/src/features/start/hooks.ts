@@ -18,6 +18,26 @@ export function useVersionForm(runbookId: string | undefined, version: string) {
   });
 }
 
+/**
+ * The steps a test of this draft would block. Only a notice: without an
+ * answer, or with one for another revision, the test can still start.
+ */
+export function useBlockedTestSteps(test?: { rb: string; revision: number }) {
+  const check = useQuery({
+    queryKey: queryKeys.draftTestCheck(test?.rb ?? '', test?.revision ?? 0),
+    enabled: Boolean(test),
+    // Agents and connections can change without a new revision.
+    staleTime: 0,
+    queryFn: async () => {
+      const { data } = await api.GET('/v1/runbooks/{rb}/test-runs', {
+        params: { path: { rb: test!.rb } },
+      });
+      return data!;
+    },
+  });
+  return check.data && check.data.revision === test?.revision ? check.data.blocked_steps : [];
+}
+
 export interface StartInput {
   runbook: string;
   version?: number | string;

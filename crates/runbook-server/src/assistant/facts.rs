@@ -329,7 +329,17 @@ async fn run(
     if !run["completed_at_ms"].is_null() {
         f.line(&format!("Finished: {}", at(&run["completed_at_ms"])));
     }
-    f.line(&format!("Steps: {}", step_counts(&page.body)));
+    // The run page's own total, so a summary and the page agree.
+    if let Some(total) = run["progress"]["total"].as_u64() {
+        f.line(&format!(
+            "Progress: {} of {total} steps done (a loop or group counts as one step)",
+            run["progress"]["done"]
+        ));
+    }
+    f.line(&format!(
+        "Steps with each loop item counted: {}",
+        step_counts(&page.body)
+    ));
     f.field("Inputs", &run["inputs"], 1500);
     f.field("Fields", &run["fields"], 1000);
 

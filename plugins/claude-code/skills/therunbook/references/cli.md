@@ -352,9 +352,11 @@ Credential types (`runbook runner credential types --json` lists their
 fields): `api-key`, a key the gateway sets as a declared header on requests
 to the bound hosts; `model-provider`, a model provider's API key;
 `mcp-bearer`, a bearer token for an MCP server; `mcp-oauth`, an organization
-OAuth connection to an MCP server; and `secret`, a generic secret the gateway
+OAuth connection to an MCP server; `secret`, a generic secret the gateway
 substitutes into requests to declared hosts (or, if a project admin allows
-it, puts in the sandbox environment).
+it, puts in the sandbox environment); and `aws-keys`, an IAM user access key
+for the AWS CLI, with config `regions` and `services` and the secret field
+`keys` (the gateway signs each request, and the sandbox gets stand-in keys).
 
 People enter secrets with `runbook runner credential set <credential> <field>`.
 The CLI reads a hidden prompt or stdin, seals the value locally and sends only
@@ -425,6 +427,7 @@ and approvals. Reuse its exact `source_sequence`.
 | `change_run_comment` | `runbook run comment add <execution_id> --body <body> --json` | Also edit and delete. Both take a comment ID and --revision. |
 | `reassign_step` | `runbook step reassign <step_run_id> --to <to> --revision <revision> --json` | Reassign a step to a routing choice at its current revision. |
 | `record_late_result` | `runbook run record-result <step_run_id> --reason <reason> --outputs <outputs> --json` | Amend a timed-out step without running it again. Human project admins. |
+| `check_runbook_draft_test` | `runbook run test-check <runbook> --json` | List the steps a draft test would block because of their connections. Starts nothing. Functions require the browser. |
 | `test_runbook_draft` | `runbook run test <runbook> --revision <revision> --json` | Test a draft revision. A reachable write-labelled host blocks the test before start and identifies the agent and host. Functions require the browser. |
 | `summarize` | `runbook summary run <exe> [--refresh] --json` | Also `summary runbook`, `home`, `project` and `analytics`. Changes nothing. A new summary spends from the assistant's budget, a saved one is free. A model wrote the text, so check the page before acting on it. |
 | `get_assistant_settings` | `runbook org assistant settings --json` | Read settings and ETag. |

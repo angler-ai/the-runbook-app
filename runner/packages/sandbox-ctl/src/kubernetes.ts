@@ -10,11 +10,18 @@ import { HttpError } from '@runbook/runner-shared/http';
 import { loadRedaction } from '@runbook/runner-shared/redact';
 import { captureEnds, OUTPUT_LIMIT, validateExec, validatePath, type DockerSandbox, type SandboxNetwork } from './docker.ts';
 import { type KubernetesApi, KubernetesApiError } from './kubernetes-api.ts';
-import { DIGEST_IMAGE, KUBE_HELPER, SANDBOX_CONTAINER, SANDBOX_LABEL, podTemplate, runtimeClassName, sandboxAnnotations, type KubernetesSandboxOptions } from './kubernetes-template.ts';
+import { DIGEST_IMAGE, KUBE_HELPER, SANDBOX_CONTAINER, SANDBOX_LABEL, podTemplate, runtimeClassName, sandboxAnnotations, SandboxSetupError, sandboxIsolation, type KubernetesSandboxOptions, type SandboxIsolation } from './kubernetes-template.ts';
 import { KUBERNETES_RUNTIME_PROBE } from './kubernetes-probe.ts';
 import { FILE_HELPER, NODE, TRUSTED_HELPER } from './template.ts';
 
 export const KUBERNETES_CREATE_MS = 300_000;
+// A pod on a warm node runs within a few seconds. Look often at first, then
+// settle down for a cold gVisor node, which can take minutes.
+const QUICK_POLL_MS = 150;
+const QUICK_POLL_FOR_MS = 10_000;
+const SLOW_POLL_MS = 500;
+/** The helper's exit code when a sandbox reached something it must not. */
+const NETWORK_REACHED = 20;
 const unavailable = () => new HttpError(503, 'sandbox.unavailable', 'sandbox operation unavailable');
 const gone = () => new HttpError(410, 'sandbox.gone', 'sandbox pod is gone');
 const timedOut = () => new HttpError(408, 'sandbox.exec_timeout', 'sandbox execution timed out');
@@ -32,24 +39,33 @@ interface KubernetesPod {
   spec?: { runtimeClassName?: string; containers?: {
     name: string; resources?: { requests?: Record<string, string> };
   }[] };
-  status?: { phase?: string; reason?: string; startTime?: string; containerStatuses?: ContainerStatus[];
+  status?: { phase?: string; reason?: string; hostIP?: string; startTime?: string; containerStatuses?: ContainerStatus[];
     initContainerStatuses?: ContainerStatus[];
     conditions?: { type: string; status: string; reason?: string; message?: string }[] };
 }
 
-function pendingReason(status: KubernetesPod['status']) {
+function pendingReason(status: KubernetesPod['status'], isolation: SandboxIsolation) {
   const containers = [...(status?.initContainerStatuses ?? []), ...(status?.containerStatuses ?? [])];
   if (containers.some((item) => ['ErrImagePull', 'ImagePullBackOff', 'InvalidImageName', 'ErrImageNeverPull']
     .includes(item.state?.waiting?.reason ?? ''))) return sandboxStart.pull;
   if (status?.conditions?.some((c) => c.type === 'PodScheduled' && c.status === 'False' &&
     c.reason === 'Unschedulable' && /Insufficient |too many pods/i.test(c.message ?? ''))) return sandboxStart.capacity;
+  // Scheduled, but the node never set up the pod: usually a missing runtime handler.
+  const condition = (type: string) => status?.conditions?.find((c) => c.type === type)?.status;
+  if (isolation === 'gvisor' && condition('PodScheduled') === 'True' &&
+    condition('PodReadyToStartContainers') === 'False') return sandboxStart.gvisor;
   return sandboxStart.timeout;
+}
+
+function runtimeClassMissing(error: unknown) {
+  return error instanceof KubernetesApiError && /RuntimeClass .*not found/i.test(error.detail ?? '');
 }
 
 function createFailure(error: unknown) {
   if (error instanceof KubernetesApiError && [403, 422].includes(error.status)) {
     const detail = error.detail ?? '';
     if (/exceeded quota|insufficient quota/i.test(detail)) return sandboxStart.capacity;
+    if (runtimeClassMissing(error)) return sandboxStart.gvisor;
     if (/admission|denied request|violates PodSecurity/i.test(detail)) return sandboxStart.policy;
     return sandboxStart.refused;
   }
@@ -81,15 +97,18 @@ export class KubernetesSandboxBackend {
   readonly image: string;
   private readonly createMs: number;
   private readonly options: KubernetesSandboxOptions;
-  private readonly runtimeClass: string;
+  readonly isolation: SandboxIsolation;
+  private readonly runtimeClass?: string;
 
   constructor(api: KubernetesApi, image: string, createMs = KUBERNETES_CREATE_MS,
     options: KubernetesSandboxOptions = {}) {
     this.api = api;
     this.image = image;
     this.createMs = createMs;
-    this.runtimeClass = runtimeClassName(options.runtimeClassName);
-    this.options = { ...options, runtimeClassName: this.runtimeClass };
+    this.isolation = sandboxIsolation(options.isolation);
+    if (this.isolation === 'gvisor') this.runtimeClass = runtimeClassName(options.runtimeClassName);
+    else if (options.runtimeClassName !== undefined) throw new SandboxSetupError('RUNNER_SANDBOX_RUNTIME_CLASS applies only to gvisor isolation');
+    this.options = { ...options, isolation: this.isolation, runtimeClassName: this.runtimeClass };
     if (!DIGEST_IMAGE.test(image)) throw new Error('RUNNER_SANDBOX_IMAGE must be pinned by digest');
   }
 
@@ -108,8 +127,11 @@ export class KubernetesSandboxBackend {
           error.detail?.includes(`ValidatingAdmissionPolicy '${policy}' with binding '${policy}' denied request: Sandbox image is outside the approved digest set.`)) {
         return;
       }
+      if (runtimeClassMissing(error)) {
+        throw new SandboxSetupError(`the cluster has no RuntimeClass ${this.runtimeClass}; install gVisor or review runner.sandbox.isolation`);
+      }
     }
-    throw new Error('sandbox admission probe was not denied by the configured policy and binding');
+    throw new SandboxSetupError('sandbox admission probe was not denied by the configured policy and binding');
   }
 
   async allocateNetwork(id: string): Promise<SandboxNetwork> {
@@ -134,6 +156,7 @@ export class KubernetesSandboxBackend {
       const identity = { name, uid: created.metadata.uid, annotations: template.metadata.annotations };
       this.identities.set(network, identity);
       let startedAt: number | undefined;
+      const slowAt = performance.now() + QUICK_POLL_FOR_MS;
       for (;;) {
         const pod = await this.checked(identity, waiting);
         pending = pod.status;
@@ -146,28 +169,37 @@ export class KubernetesSandboxBackend {
         }
         if (running) {
           const resources = admittedResources(pod);
-          const attestation = await this.api.exec(name, SANDBOX_CONTAINER, customImage || fn ? [TRUSTED_HELPER, 'attest'] : KUBERNETES_RUNTIME_PROBE,
-            {}, () => {}, AbortSignal.any([waiting, AbortSignal.timeout(6000)])).catch(() => 1);
-          if (attestation !== 0) {
-            throw new HttpError(503, 'sandbox.runtime_attestation_failed', 'sandbox runtime attestation did not complete');
-          }
+          await this.attest(pod, customImage || fn !== undefined, waiting);
           const listener = await provision();
           await this.checked(identity, waiting);
           if (!fn) await this.api.exec(name, SANDBOX_CONTAINER, customImage ? [TRUSTED_HELPER, 'init'] : [...KUBE_HELPER, 'init'], { ca_pem: listener.ca_pem }, () => {}, waiting)
             .then((code) => { if (code !== 0) throw unavailable(); });
           return { id, containerId: identity.uid, listener, network, resources, startedAt, customImage };
         }
-        // A Pending pod can wait for a cold gVisor node.
-        await sleep(500, undefined, { signal: waiting });
+        await sleep(performance.now() < slowAt ? QUICK_POLL_MS : SLOW_POLL_MS, undefined, { signal: waiting });
       }
     } catch (error) {
       if (this.identities.get(network) === null && error instanceof KubernetesApiError &&
           error.status >= 400 && error.status < 500) this.identities.delete(network);
-      const failure = deadline.aborted ? pendingReason(pending) : createFailure(error);
+      const failure = deadline.aborted ? pendingReason(pending, this.isolation) : createFailure(error);
       await this.destroy(id, network).catch(() => undefined);
       if (error instanceof HttpError && !deadline.aborted) throw error;
       throw new HttpError(503, 'sandbox.unavailable', failure);
     }
+  }
+
+  /** Runs before the sandbox gets a listener, a credential or any user code. */
+  private async attest(pod: KubernetesPod, helper: boolean, signal: AbortSignal) {
+    const standard = this.isolation === 'standard';
+    const command = standard ? [TRUSTED_HELPER, 'attest-standard', pod.status?.hostIP ?? '']
+      : helper ? [TRUSTED_HELPER, 'attest'] : KUBERNETES_RUNTIME_PROBE;
+    // The standard check waits up to 10 seconds for a new pod's network policy.
+    const exit = await this.api.exec(pod.metadata.name, SANDBOX_CONTAINER, command, {}, () => {},
+      AbortSignal.any([signal, AbortSignal.timeout(standard ? 15_000 : 6000)])).catch(() => undefined);
+    if (exit === 0) return;
+    const reason = exit === undefined ? 'sandbox runtime attestation did not complete'
+      : !standard ? sandboxStart.gvisor : exit === NETWORK_REACHED ? sandboxStart.network : sandboxStart.hardening;
+    throw new HttpError(503, 'sandbox.runtime_attestation_failed', reason);
   }
 
   private async checked(identity: Identity, signal?: AbortSignal, deleting = false) {
@@ -281,7 +313,7 @@ export class KubernetesSandboxBackend {
     await this.checked(identity, signal);
     const output = functionOutput();
     const packet = functionPacket(runtime, stdin, timeoutMs, sandbox.listener.proxy_url ? sandbox.listener : undefined);
-    const exit = await this.api.exec(identity.name, SANDBOX_CONTAINER, [TRUSTED_HELPER, 'function', 'kube'], packet,
+    const exit = await this.api.exec(identity.name, SANDBOX_CONTAINER, [TRUSTED_HELPER, 'function', this.isolation === 'standard' ? 'kube-standard' : 'kube'], packet,
       (channel, bytes) => output.push(channel, bytes), signal);
     return output.finish(exit);
   }

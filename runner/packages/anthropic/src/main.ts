@@ -212,7 +212,7 @@ export function createCoordinator(deps: CoordinatorDeps) {
       const id = sandboxIdForClaim(claims);
       ctx.registerSandbox(id);
       const sandbox = await clients.request<CreateSandboxResponse>('sandbox-ctl', '/internal/sandboxes', {
-        body: { capability: ctx.capability(), size: view.step.size, image: view.environment.config.image ?? deps.sandboxImage },
+        body: { capability: ctx.capability(), size: view.step.size, image: view.step.environment?.image ?? deps.sandboxImage },
         signal, timeoutMs: deps.kubernetes ? 320_000 : 155_000,
       });
       if (sandbox.sandbox_id !== id) throw new StepStopped('sandbox_identity_mismatch');
@@ -239,6 +239,7 @@ export function createCoordinator(deps: CoordinatorDeps) {
       if (error instanceof InternalError) {
         if (error.code === 'oauth.reconnect_required') throw new OAuthBlocked('missing_access');
         if (error.code === 'sandbox.image_not_approved') throw new StepStopped('environment_image_not_approved');
+        if (error.code === 'sandbox.runtime_attestation_failed' && error.reason) throw new StepStopped(error.reason);
         if (error.status === 402) throw new StepStopped(error.budgetDetail ?? `limit:${error.level ?? 'unknown'}`);
       }
       throw error;

@@ -191,7 +191,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             Scope::ProjectAdmin
         } else if review_route || resolution {
             Scope::RunbooksPublish
-        } else if test_route || r.method == "POST" {
+        } else if test_route || r.method == "POST" || route.path.ends_with("/test-runs") {
             Scope::RunbooksWrite
         } else if route.path.ends_with("/function-receipts") {
             Scope::ExecutionsRead
@@ -293,14 +293,20 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 }
                 problem
             };
-            let mut token =
-                crate::executions::identity(r, &principal, &["test.start", rb.as_str()])
-                    .map_err(map)?;
-            token.request_hash = fingerprint(&json!([r.if_match, r.body]));
             let executions = backends.executions();
-            if let Some(saved) = executions.find_replay(&tenant, &token).await.map_err(map)? {
-                return Ok(response(201, json!(saved)));
-            }
+            // GET names the steps a test would block. It starts nothing.
+            let token = if r.method == "GET" {
+                None
+            } else {
+                let mut token =
+                    crate::executions::identity(r, &principal, &["test.start", rb.as_str()])
+                        .map_err(map)?;
+                token.request_hash = fingerprint(&json!([r.if_match, r.body]));
+                if let Some(saved) = executions.find_replay(&tenant, &token).await.map_err(map)? {
+                    return Ok(response(201, json!(saved)));
+                }
+                Some(token)
+            };
             let catalog = store.catalog();
             let book = catalog
                 .read_runbook(&rb)
@@ -312,8 +318,10 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 .await
                 .map_err(|e| store_error(r, e))?
                 .ok_or_else(|| error(r, 404, "resource.not_found"))?;
-            require_match(r, &draft_etag(&draft), "draft.revision_changed")?;
-            #[derive(Deserialize)]
+            if token.is_some() {
+                require_match(r, &draft_etag(&draft), "draft.revision_changed")?;
+            }
+            #[derive(Default, Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Values {
                 #[serde(default)]
@@ -321,7 +329,11 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                 #[serde(default)]
                 fields: Data,
             }
-            let input: Values = parse(r, &r.body)?;
+            let input: Values = if token.is_some() {
+                parse(r, &r.body)?
+            } else {
+                Values::default()
+            };
             crate::field_caps::json(
                 "",
                 &(&input.inputs, &input.fields),
@@ -371,6 +383,16 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
                     problem.body["code"] = json!("test.invalid_draft");
                     problem
                 })?
+            };
+            let Some(token) = token else {
+                let blocked = executions
+                    .check_test(&tenant, &publication.snapshot)
+                    .await
+                    .map_err(map)?;
+                return Ok(response(
+                    200,
+                    json!({"revision": draft.revision.get(), "blocked_steps": blocked}),
+                ));
             };
             let vars = self
                 .directory
@@ -518,13 +540,22 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
         context: runbook_spec::CompileContext,
         store: &F::Store,
     ) -> Result<Vec<Diagnostic>, Error> {
-        if !source_uses_functions(source) {
-            return Ok(runbook_core::publish::draft_diagnostics(source, &context));
+        let found = if source_uses_functions(source) {
+            self.draft_validation(r, source, context, Some(store))
+                .await?
+                .diagnostics
+        } else {
+            runbook_core::publish::draft_diagnostics(source, &context)
+        };
+        // Other problems are saved with the draft and stop only publishing.
+        let (refused, found): (Vec<_>, Vec<_>) = found
+            .into_iter()
+            .partition(|d| d.code == runbook_spec::SKILL_PATH);
+        if refused.is_empty() {
+            Ok(found)
+        } else {
+            Err(diagnostics_error(r, refused))
         }
-        Ok(self
-            .draft_validation(r, source, context, Some(store))
-            .await?
-            .diagnostics)
     }
 }
 

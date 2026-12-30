@@ -136,6 +136,12 @@ export interface AnthropicStep {
    * (`anthropic.vault_env_unsupported_self_hosted`). IDs only.
    */
   vault_env_credentials: string[];
+  /**
+   * The step's `aws-keys` credentials when its sandbox is Anthropic's cloud,
+   * which never passes the gateway that signs for them. A step with any fails
+   * before its session (`anthropic.aws_keys_unsupported_cloud`). IDs only.
+   */
+  unsigned_aws_credentials?: string[];
 }
 
 /** An MCP server reached through Anthropic's MCP proxy, its credential in one of the session's vaults. */

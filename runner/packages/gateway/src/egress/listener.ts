@@ -5,6 +5,7 @@ import https from 'node:https';
 import { TLSSocket } from 'node:tls';
 import type { Socket } from 'node:net';
 import type { GrantClaims } from '@runbook/runner-shared/contracts/core';
+import { AWS_FUNCTION_LIMITS, AWS_KEYS, awsEnvironment } from '@runbook/runner-shared/aws-services';
 import { bindingHash, canonicalJson } from '@runbook/runner-shared/binding';
 import { allowsLabel, confirmsKeyedWrite, gatewayClaim } from '@runbook/runner-shared/gateway-claim';
 import { isCredentialPlaceholder, MAX_GENERIC_SECRET_BYTES } from '@runbook/runner-shared/credential-source';
@@ -13,12 +14,13 @@ import { HttpError } from '@runbook/runner-shared/http';
 import type { ConnectionCharge, EgressPolicy, MaterialPush } from '@runbook/runner-shared/contracts/internal';
 import type { SandboxCredentialVariable } from '@runbook/runner-shared/contracts/environments';
 import type { MaterialStore } from '../material.ts';
+import { awsErrorXml, awsKeys, prepareAws, signAws } from './aws.ts';
 import { sandboxCA } from './tls.ts';
 import { checkAuthority, checkMethod, connectHost, deny, pinnedAddress, policyForHost, type HostRules } from './rules.ts';
 import { bodyAuthResponse, insertBodyAuth, removeBodyAuthMarker } from './body-auth.ts';
 import { injectHeader } from './inject.ts';
 import { responseGuard } from './guard.ts';
-import { ConnectionLimitExceeded, describeEgressFailure, EgressFailure, upstreamFailure, type DescribedFailure } from './failure.ts';
+import { ConnectionLimitExceeded, describeEgressFailure, EgressBlocked, EgressFailure, upstreamFailure, type DescribedFailure, type EgressLayer } from './failure.ts';
 import { MAX_SUBSTITUTION_BODY_BYTES, newPlaceholder, substituteSecrets, type SecretRelease } from './substitute.ts';
 
 import { receiptFromResponse, RequestPolicies, strictJson, type ConnectionRates, type DeclaredReceipt } from './request-policy.ts';
@@ -47,6 +49,9 @@ export class ListenerSecret {
   }
 }
 
+
+/** AWS requests per minute and connection. A paginated CLI command sends many small ones. */
+const AWS_REQUESTS_PER_MINUTE = 600;
 
 const requestSpanLimit = 100;
 const hopHeaders = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'transfer-encoding',
@@ -119,6 +124,7 @@ export async function sandboxListener(options: {
   const exchanges = new Exchanges(options.receiptFence);
   const policies = new RequestPolicies();
   const releaseIsGoogle = (release: MaterialPush) => release.binding.type === 'google-identity';
+  const releaseIsAws = (release: MaterialPush) => release.binding.type === AWS_KEYS;
   const currentDeadline = () => Math.min(expires, claims.step_deadline_ms ?? expires);
   function checkLive() {
     if (closed || !store.active(claims) || Date.now() >= currentDeadline()) deny();
@@ -149,17 +155,19 @@ export async function sandboxListener(options: {
   const reportedDenials = new Set<string>();
   async function proxyPolicy(host: string, selector?: string) {
     const current = await policy();
-    function blockedBy(layer: string): never {
+    const at: readonly EgressLayer[] = context.function ? ['organization', 'group', 'step_connection'] : ['organization', 'agent', 'step'];
+    const hostConnection: EgressLayer = context.function ? 'step_connection' : 'connection';
+    function blockedBy(layer: EgressLayer): never {
       const key = layer + host;
       if (!context.function && !reportedDenials.has(key) && reportedDenials.size < 20) {
         reportedDenials.add(key);
         const safe = store.redactionValues(claims).some(value => value && host.includes(value)) ? '' : host;
         void options.audit?.('access.blocked', 'policy', { host:safe, layer }).catch(() => undefined);
       }
-      return deny();
+      throw new EgressBlocked(layer, claims.reach === 'read' ? 'read' : 'host');
     }
     const missing = current.layers.findIndex(layer => !Object.hasOwn(layer,host));
-    if (missing >= 0) blockedBy(['organization','agent','step'][missing] ?? 'connection');
+    if (missing >= 0) blockedBy(at[missing] ?? hostConnection);
     if (claims.reach === 'read' && (!claims.network?.includes(host) ||
         !current.layers.every((rules) => Object.hasOwn(rules, host) && rules[host] === 'read'))) blockedBy('step');
     const releases = store.forStep(claims);
@@ -174,28 +182,31 @@ export async function sandboxListener(options: {
       (binding.hosts as string[]).includes(host) && (!pin || pin.connection_id === credential_id));
     // A policy-bearing credential owns its own request classification. Never
     // merge it with the authority or placeholders from another credential.
-    const managed = candidates.filter(({ binding }) => binding.request_policy !== undefined || binding.type === 'google-identity');
+    const managed = candidates.filter((release) => release.binding.request_policy !== undefined ||
+      releaseIsGoogle(release) || releaseIsAws(release));
     if (managed.length && candidates.length !== 1) deny();
     // At most one credential sets a header on a host. Any number of secrets
     // may be substituted there, each only where its placeholder appears.
     const headers = candidates.filter((release) => !isSecret(release));
-    if (!candidates.length || headers.length > 1) blockedBy('connection');
+    if (!candidates.length || headers.length > 1) blockedBy(hostConnection);
     const baseAccess = policyForHost(host, current.layers, candidates[0]!.binding.hosts as string[]);
     const env = options.environmentRules;
     if (env && !Object.hasOwn(env, host)) blockedBy('environment');
     const access = env?.[host] === 'read' ? 'read' : baseAccess;
+    const readOnlyLayer = at[current.layers.findIndex((layer) => layer[host] === 'read')] ?? 'environment';
     const release = managed[0] ?? headers[0];
     const label = release && current.credentialLabels[release.credential_id];
     if (pin && (!release || !release.credential_type || label !== pin.privilege ||
         bindingHash(release.credential_type, release.binding).toString('hex') !== pin.fingerprint)) deny();
     if (release && current.bindingHashes &&
-        (release.binding.request_policy !== undefined || Object.hasOwn(current.bindingHashes, release.credential_id)) &&
+        (release.binding.request_policy !== undefined || releaseIsAws(release) || Object.hasOwn(current.bindingHashes, release.credential_id)) &&
         (!release.credential_type ||
           current.bindingHashes[release.credential_id] !== bindingHash(release.credential_type, release.binding).toString('hex'))) deny();
-    if ((context.function || context.keyed || (release && releaseIsGoogle(release))) && release?.binding.request_policy === undefined) deny();
+    if ((context.function || context.keyed || (release && releaseIsGoogle(release))) && release?.binding.request_policy === undefined &&
+        !(release && releaseIsAws(release))) deny();
     const connectionName = release && current.connectionNames && Object.hasOwn(current.connectionNames, release.credential_id)
       ? current.connectionNames[release.credential_id] : undefined;
-    return { connectionLimits: context.function ? undefined : current.connectionLimits, releases, release, connectionName, secrets: secretReleases(managed.length ? candidates : allowed), access, label, pin };
+    return { connectionLimits: context.function ? undefined : current.connectionLimits, releases, release, connectionName, secrets: secretReleases(managed.length ? candidates : allowed), access, readOnlyLayer, label, pin };
   }
   // The sandbox's placeholders for `secret` credentials, by placeholder.
   const placeholders = new Map<string, string>();
@@ -224,10 +235,18 @@ export async function sandboxListener(options: {
       if (variable.substitute || variable.value) placeholders.set(placeholder, variable.credential_id);
     }
   }
+  /** What the AWS CLI and SDKs need to call through the gateway, with stand-in keys. */
+  const awsEnv: Record<string, string> = {};
+  async function awsVariables(): Promise<Record<string, string>> {
+    if (!store.forStep(claims).some(releaseIsAws)) return {};
+    const release = allowedReleases(await policy()).find(releaseIsAws);
+    return release ? awsEnvironment(release.binding.regions as string[]) : {};
+  }
   const blocked = new Set<string>();
   const tunnels = new WeakMap<Socket, { host: string; address: Awaited<ReturnType<typeof pinnedAddress>> }>();
   const sockets = new Set<Socket>();
   let calls = 0;
+  const awsCalls = new Map<string, number>();
   let inFlight = 0;
   let transferred = 0;
   const attempt = new AbortController();
@@ -241,15 +260,20 @@ export async function sandboxListener(options: {
     address?: Awaited<ReturnType<typeof pinnedAddress>>, traced = false, selector?: string, authPlaceholder?: string) {
     const started = Date.now();
     if (context.function?.purpose.kind === 'invocation' && options.controlPlaneHosts?.has(host)) deny();
-    const { connectionLimits, releases, release, connectionName, secrets, access, label, pin } = await proxyPolicy(host, selector);
+    const { connectionLimits, releases, release, connectionName, secrets, access, readOnlyLayer, label, pin } = await proxyPolicy(host, selector);
+    // `aws-keys` requests are classified, rebuilt and signed in aws.ts. A
+    // function and an agent with connection limits get the managed limits;
+    // another agent gets the unmanaged ones, as with any sandbox tool.
+    const aws = release && releaseIsAws(release) ? prepareAws(release.binding, { host, target, method, headers, body: received, label }) : undefined;
     const managed = release?.binding.request_policy !== undefined;
+    const metered = managed || (aws !== undefined && (context.function !== undefined || connectionLimits !== undefined));
     const placement = release?.binding.auth_placement === undefined ? undefined :
       bodyAuthPlacement(release.binding.auth_placement, release.binding.hosts, parseRequestPolicy(release.binding.request_policy));
     const bodyAuthKey = placement ? release?.material.fields.key : undefined;
     if (placement && (release?.credential_type !== 'api-key' || !context.function || !selector || !bodyAuthKey ||
         placement.origin !== `https://${host}` || placement.method !== method || placement.path !== target)) deny();
     if (authPlaceholder !== undefined && (!placement || issued.get(authPlaceholder) !== release?.credential_id)) deny();
-    if (managed && release) {
+    if (metered) {
       if (received.length > requestLimit) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
       calls++;
       if (connectionLimits) {
@@ -260,13 +284,25 @@ export async function sandboxListener(options: {
         budget(received.length);
       }
     }
+    if (aws && context.function) {
+      const used = (awsCalls.get(release!.credential_id) ?? 0) + 1;
+      if (used > AWS_FUNCTION_LIMITS.max_requests) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
+      awsCalls.set(release!.credential_id, used);
+    }
     const prepared = managed && release ? policies.prepare(release.credential_id, release.binding.request_policy,
       { host, target, method, headers, body: received }) : undefined;
-    const effect = prepared?.route.effect;
-    if (!effect) checkMethod(access, method);
+    const effect = aws?.route.effect ?? prepared?.route.effect;
+    if (!effect) checkMethod(access, method, () => { throw new EgressBlocked(readOnlyLayer, 'write'); });
     const mutation = effect !== undefined && effect !== 'read';
-    if (mutation && ((context.function && !context.keyed) || context.readOnly || access !== 'write' || label === 'read' ||
+    if (mutation && access !== 'write' && !context.readOnly) throw new EgressBlocked(readOnlyLayer, 'write');
+    if (mutation && ((context.function && !context.keyed) || context.readOnly || label === 'read' ||
         (effect === 'destructive' && label !== 'destructive') || (pin && !pin.permits_mutation))) deny();
+
+    if (aws) {
+      ({ method } = aws);
+      for (const name of [...headers.keys()]) headers.delete(name);
+      for (const [name, value] of aws.headers) headers.set(name, value);
+    }
 
     const authName = typeof release?.binding.header_name === 'string' ? release.binding.header_name : 'authorization';
     const authValue = headers.get(authName);
@@ -292,12 +328,14 @@ export async function sandboxListener(options: {
     // Fingerprint the pre-injection canonical request, excluding client
     // authentication and incidental transport headers.
     const fingerprint = mutation && (context.function || context.keyed) ? createHash('sha256').update(canonicalJson({
-      host, method, target: prepared?.target, body_base64: prepared?.body.toString('base64'),
+      host, method, target: aws?.target ?? prepared?.target, body_base64: (aws ?? prepared)?.body.toString('base64'),
       accept: headers.get('accept'),
+      ...(aws && { operation: aws.operation, headers: ['x-amz-target', 'if-match', 'if-none-match', 'x-amz-invocation-type',
+        'x-amz-client-context'].map((name) => headers.get(name)) }),
     })).digest('hex') : undefined;
-    const path = prepared?.target ?? target;
-    const body = prepared?.body ?? received;
-    if (managed && (body.length > requestLimit || [...issued.keys()].some((placeholder) =>
+    const path = aws?.target ?? prepared?.target ?? target;
+    const body = (aws ?? prepared)?.body ?? received;
+    if ((managed || aws) && ((metered && body.length > requestLimit) || [...issued.keys()].some((placeholder) =>
         path.includes(placeholder) || body.includes(placeholder) ||
           [...headers].some(([key, value]) => key !== authName && value.includes(placeholder))))) deny();
 
@@ -317,27 +355,29 @@ export async function sandboxListener(options: {
 
     const pinned = address ?? await (options.resolve ?? pinnedAddress)(host);
     prepared?.admit(connectionLimits?.requests);
-    if (connectionLimits && prepared && release) {
+    if (connectionLimits && (prepared || aws) && release) {
       if (!options.charge) deny();
-      await options.charge({ connection: release.credential_id, max_requests: prepared.maxRequests });
+      await options.charge({ connection: release.credential_id, max_requests: prepared?.maxRequests ?? 200 });
     }
-    if (!prepared && access !== 'read') {
+    if (!prepared && !aws && access !== 'read') {
       await options.audit?.('credential.write_risk', release?.credential_id ?? 'policy', {});
     }
-    if (prepared && release) {
-      options.rates?.admit(JSON.stringify([claims.project_id, release.credential_id]), prepared.rate);
+    const route = aws?.route ?? prepared?.route;
+    if (route && release) {
+      options.rates?.admit(JSON.stringify([claims.project_id, release.credential_id]), prepared ? prepared.rate :
+        context.function ? AWS_FUNCTION_LIMITS.max_requests_per_minute : AWS_REQUESTS_PER_MINUTE);
       await options.audit?.('credential.request_admitted', release.credential_id, {
-        host, route: prepared.route.id, method, effect: prepared.route.effect,
+        host, route: aws?.operation ?? route.id, method, effect: route.effect,
         fingerprint: bindingHash(release.credential_type ?? '', release.binding).toString('hex'),
       });
     }
-    const signals = [attempt.signal, AbortSignal.timeout(Math.max(1, Math.min(managed ? limits.egress_request_timeout_s * 1000 : 30_000, currentDeadline() - Date.now())))];
+    const signals = [attempt.signal, AbortSignal.timeout(Math.max(1, Math.min(metered ? limits.egress_request_timeout_s * 1000 : 30_000, currentDeadline() - Date.now())))];
     if (release) signals.push(store.signal(release));
     for (const candidate of releases) {
       if (isSecret(candidate) && candidate !== release && secrets.has(candidate.credential_id)) signals.push(store.signal(candidate));
     }
     let googleToken: string | undefined;
-    if (release && !placement && (!isSecret(release) || managed)) {
+    if (release && !placement && !aws && (!isSecret(release) || managed)) {
       if (releaseIsGoogle(release)) {
         if (!options.googleToken) deny();
         const minted = await options.googleToken(release);
@@ -351,7 +391,7 @@ export async function sandboxListener(options: {
       else deny();
     }
     const signal = AbortSignal.any(signals);
-    if (managed && release) {
+    if ((managed || aws) && release) {
       const current = await proxyPolicy(host, selector);
       if (current.release?.release_id !== release.release_id || current.label !== label || current.access !== access) deny();
     }
@@ -363,11 +403,14 @@ export async function sandboxListener(options: {
       if (outgoing.length > requestLimit) throw new HttpError(413, 'egress.limit', 'egress limit exceeded');
       headers.set('content-length', String(outgoing.length));
     }
-    const exchange = fingerprint && release && prepared ? await exchanges.begin({
-      connection: selector ?? connectionName ?? deny(), route: prepared.route.id, request_fingerprint: fingerprint,
+    const exchange = fingerprint && release && route ? await exchanges.begin({
+      connection: selector ?? connectionName ?? deny(), route: route.id, request_fingerprint: fingerprint,
     }) : undefined;
     checkLive();
     signal.throwIfAborted();
+    // Last: nothing may change the request once it is signed.
+    if (aws && (substituted.target !== aws.target || !outgoing.equals(aws.body))) deny();
+    const signing = aws && release ? signAws(aws, headers, awsKeys(release)) : [];
     const send = () => (options.send ?? sendHttps)(pinned, host, method, substituted.target, headers, outgoing, signal);
     let response: http.IncomingMessage;
     try {
@@ -376,32 +419,35 @@ export async function sandboxListener(options: {
       throw upstreamFailure(error, signal);
     }
     const status = response.statusCode ?? 502;
-    if ((managed && status >= 300 && status < 400 && (placement || status !== 304)) ||
+    if (((managed || aws) && status >= 300 && status < 400 && (placement || status !== 304)) ||
         (response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity')) {
       response.destroy();
       deny();
     }
     let bytes: Buffer;
     try {
-      bytes = await readBounded(response, managed ? limits.egress_response_bytes : 8 * 1024 * 1024, () => new EgressFailure('response_too_large'));
+      bytes = await readBounded(response, metered ? limits.egress_response_bytes : 8 * 1024 * 1024, () => new EgressFailure('response_too_large'));
     } catch (error) {
       throw upstreamFailure(error, signal);
     }
-    if (managed && connectionLimits) {
+    if (metered && connectionLimits) {
       transferred += bytes.length;
       if (transferred > connectionLimits.response_bytes) throw new ConnectionLimitExceeded(connectionLimits);
       if (!options.charge) deny();
       await options.charge({ response_bytes: bytes.length });
-    } else if (managed) budget(bytes.length);
+    } else if (metered) budget(bytes.length);
     checkLive();
     signal.throwIfAborted();
     const values = [...[...releases, ...store.forStep(claims)].flatMap(({ material }) => Object.values(material.fields)),
       ...store.retiredValues(claims)];
-    const redact = responseGuard([...values, ...issued.keys(), ...(googleToken ? [googleToken] : [])]);
+    const redact = responseGuard([...values, ...issued.keys(), ...signing, ...(googleToken ? [googleToken] : [])]);
+    // AWS lists access key IDs in ordinary replies. Hide them, but only a real secret is an incident.
+    const keyIds = releases.flatMap(({ binding, material }) => binding.type === AWS_KEYS ? [material.fields.access_key_id ?? ''] : []);
+    const leaked = responseGuard([...values.filter((value) => !keyIds.includes(value)), ...issued.keys(), ...signing, ...(googleToken ? [googleToken] : [])]);
     let reported = false;
     const guard = (raw: Buffer) => {
       const safe = redact(raw);
-      if (!reported && safe !== raw) {
+      if (!reported && safe !== raw && (!keyIds.length || leaked(raw) !== raw)) {
         reported = true;
         const connection = release?.credential_id ?? secrets.keys().next().value ?? 'unknown';
         void options.audit?.('runner.secret_in_response', connection, {}).catch(() => undefined);
@@ -414,7 +460,7 @@ export async function sandboxListener(options: {
       return { status, headers: new Headers(), body: safe, exchange, receipt: await declaredReceipt(exchange, prepared?.route, status, safe, started) };
     }
     const safe = guard(bytes);
-    if (managed && safe.length > limits.egress_response_bytes) throw new EgressFailure('response_too_large');
+    if (metered && safe.length > limits.egress_response_bytes) throw new EgressFailure('response_too_large');
     if (googleToken && safe !== bytes) deny();
     const outboundHeaders = endToEnd(response.headers);
     for (const [name, value] of outboundHeaders) {
@@ -425,7 +471,7 @@ export async function sandboxListener(options: {
       if (guard(header) !== header) outboundHeaders.delete(name);
       else outboundHeaders.set(name, safeValue.toString());
     }
-    if (managed) {
+    if (managed || aws) {
       outboundHeaders.delete('set-cookie');
       outboundHeaders.delete('location');
       outboundHeaders.delete('www-authenticate');
@@ -480,7 +526,11 @@ export async function sandboxListener(options: {
     } catch (error) {
       const failure = describeEgressFailure(error);
       const { headers, body } = failureResponse(failure);
-      res.writeHead(failure.status, headers).end(body);
+      // The AWS CLI hides a refusal it can't parse, and suggests a retry.
+      const { host } = tunnels.get(req.socket as TLSSocket) ?? {};
+      const xml = host && store.forStep(claims).filter(releaseIsAws)
+        .map(({ binding }) => awsErrorXml(binding, host, req.headers, body)).find(Boolean);
+      res.writeHead(failure.status, { ...headers, ...(xml && { 'content-type': 'text/xml' }) }).end(xml || body);
     }
   }
 
@@ -633,7 +683,7 @@ export async function sandboxListener(options: {
         const { headers, body } = failureResponse(failure);
         const head = Object.entries({ ...headers, 'content-length': String(Buffer.byteLength(body)) })
           .map(([name, value]) => `${name}: ${value}\r\n`).join('');
-        socket.end(`HTTP/1.1 ${failure.status} ${http.STATUS_CODES[failure.status] ?? 'Error'}\r\n${head}\r\n${body}`);
+        socket.end(`HTTP/1.1 ${failure.status} ${failure.summary ?? http.STATUS_CODES[failure.status] ?? 'Error'}\r\n${head}\r\n${body}`);
       }
     })();
   });
@@ -674,9 +724,10 @@ export async function sandboxListener(options: {
     close();
     deny();
   }
-  if (options.variables?.length) {
+  if (!context.function) {
     try {
-      await credentialVariables(options.variables);
+      if (options.variables?.length) await credentialVariables(options.variables);
+      Object.assign(awsEnv, await awsVariables());
     } catch (error) {
       close();
       throw error;
@@ -701,6 +752,7 @@ export async function sandboxListener(options: {
     listener_secret: secret.value,
     ca_pem: ca.pem,
     env,
+    awsEnv,
   };
 }
 

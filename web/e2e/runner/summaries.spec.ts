@@ -294,6 +294,20 @@ for (const [name, path, kind, text] of pages)
     await expect(button).toBeFocused();
   });
 
+test('a link in a summary opens the run without loading the page again', async ({ page }) => {
+  await fakeApp(page);
+  await page.goto(home);
+  await page.getByRole('button', { name: 'Summarize', exact: true }).click();
+  const loaded = await page.evaluate(() => performance.timeOrigin);
+  await page.getByRole('link', { name: 'failed an hour ago' }).click();
+  await expect(page).toHaveURL(/\/x\/exe_1$/);
+  await expect(page.getByRole('heading', { name: 'Post-deploy checks' }).first()).toBeVisible();
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(loaded);
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(home + '$'));
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(loaded);
+});
+
 test('settings and failed refresh', async ({ page }, info) => {
   await fakeApp(page);
   await page.goto('/settings/organization?tab=assistant');

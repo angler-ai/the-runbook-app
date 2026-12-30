@@ -84,9 +84,7 @@ describe('creating a runbook', () => {
     // The builder, with the template's steps, and nothing saved yet.
     expect(await screen.findByRole('heading', { level: 1, name: 'New runbook' })).toBeVisible();
     expect(router.state.location.pathname).toBe('/p/prod/runbooks/new');
-    expect(
-      await screen.findByText(/New draft · Not saved yet/),
-    ).toBeVisible();
+    expect(await screen.findByText(/New draft · Not saved yet/)).toBeVisible();
     await waitFor(() => expect(document.querySelector('[data-node-id="health"]')).not.toBeNull());
     expect(posts).toHaveLength(0);
     expect(screen.queryByRole('button', { name: 'Publish' })).not.toBeInTheDocument();
@@ -97,7 +95,9 @@ describe('creating a runbook', () => {
       'A runbook with that slug already exists in this project.',
     );
     await user.click(screen.getByRole('button', { name: 'Save draft' }));
-    expect(await screen.findByRole('heading', { level: 1, name: 'Post-deploy verification' })).toBeVisible();
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Post-deploy verification' }),
+    ).toBeVisible();
     await waitFor(() =>
       expect(router.state.location.pathname).toBe(`/p/prod/runbooks/${RB}/editor`),
     );
@@ -126,7 +126,9 @@ describe('creating a runbook', () => {
       'The runbook could not be created (storage.unavailable).',
     );
     await user.click(screen.getByRole('button', { name: 'Save draft' }));
-    expect(await screen.findByRole('heading', { level: 1, name: 'Post-deploy verification' })).toBeVisible();
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Post-deploy verification' }),
+    ).toBeVisible();
     expect(posts).toHaveLength(2);
     expect(posts[1]?.key).toBe(posts[0]?.key);
     expect(posts[0]?.body.source).toContain('  id: cache-warmup\n');
@@ -177,9 +179,7 @@ describe('creating a runbook', () => {
     renderRunbooks(EDITOR_SCOPES);
     const { user, dialog } = await openDialog();
     await user.click(within(dialog).getByRole('radio', { name: /With your AI agent/ }));
-    expect(within(dialog).getByLabelText('CLI commands')).toHaveTextContent(
-      'runbook push post-deploy.yaml --draft --project prod',
-    );
+    expect(within(dialog).getByLabelText('Prompt')).toHaveTextContent('project "prod"');
     expect(within(dialog).getByText(/The agent’s draft appears in the runbook list/)).toBeVisible();
     await expectNoAxeViolations(dialog);
     await user.click(within(dialog).getByRole('button', { name: 'Done' }));
@@ -422,7 +422,9 @@ describe('creating a runbook', () => {
     expect(await screen.findByTestId('editor-notice')).toHaveTextContent('storage.unavailable');
     fireEvent.change(yamlBox(), { target: { value: `${yamlBox().value}# mine\n` } });
     await user.click(screen.getByRole('button', { name: 'Save draft' }));
-    expect(await screen.findByRole('heading', { level: 1, name: 'Post-deploy verification' })).toBeVisible();
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Post-deploy verification' }),
+    ).toBeVisible();
     expect(posts).toHaveLength(2);
     expect(posts[1]?.key).not.toBe(posts[0]?.key);
     expect(posts[1]?.body.source).toContain('# mine');

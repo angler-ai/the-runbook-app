@@ -182,6 +182,28 @@ export async function checkProviderKind(db: pg.Pool | pg.PoolClient, groupId: st
   }
 }
 
+/** Those of `ids` that are `aws-keys` credentials: only the Runbook gateway can sign for them. */
+export async function awsCredentials(db: pg.Pool | pg.PoolClient, orgId: string, ids: string[]): Promise<string[]> {
+  if (!ids.length) return [];
+  const { rows } = await db.query<{ id: string }>(
+    `SELECT id FROM credentials WHERE id = ANY($1::text[]) AND org_id = $2 AND type = 'aws-keys' ORDER BY id`, [ids, orgId]);
+  return rows.map(({ id }) => id);
+}
+
+/** Refuses AWS keys on an agent in Anthropic's cloud sandbox, whose requests never pass the gateway. */
+export async function checkAwsSandbox(db: pg.Pool | pg.PoolClient, orgId: string, groupId: string, config: AgentConfig): Promise<void> {
+  const ids = await awsCredentials(db, orgId, config.credentials.map(({ credential_id }) => credential_id));
+  if (!ids.length) return;
+  const { rowCount } = await db.query(
+    `SELECT 1 FROM groups WHERE group_id = $1 AND kind = 'anthropic' AND NOT EXISTS (
+       SELECT 1 FROM environment_versions WHERE id = $2 AND config->>'sandbox' = 'self_hosted')`,
+    [groupId, config.environment_version_id ?? null]);
+  if (rowCount) {
+    throw new HttpError(422, 'agent.aws_keys_unsupported_cloud',
+      "Anthropic's cloud sandbox can't use AWS keys, because its requests don't pass the Runbook gateway. Choose a self-hosted environment.");
+  }
+}
+
 interface AgentVersionInput {
   agentId: string; projectId: string; actorId: string; config: AgentConfig; ceiling: AgentCeiling;
 }

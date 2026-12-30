@@ -371,6 +371,13 @@ pub const MANIFEST: &[Route] = &[
         Mfa::Standard("Withdraws the owner's or approver's open publication proposal"),
     ),
     api(
+        "GET",
+        "/v1/runbooks/{rb}/test-runs",
+        Area::Authoring,
+        Kind::Public,
+        Mfa::Standard("Human editors may check what a test would block"),
+    ),
+    api(
         "POST",
         "/v1/runbooks/{rb}/test-runs",
         Area::Authoring,

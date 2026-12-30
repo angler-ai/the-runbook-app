@@ -21,6 +21,7 @@ import { currentSpan, identifier, inSpan, setLabels } from '@runbook/runner-shar
 //   calls the bound destination; the answer is pass or a fixed error class.
 import { randomBytes } from 'node:crypto';
 import type pg from 'pg';
+import { AWS_KEYS } from '@runbook/runner-shared/aws-services';
 import { DELIVERIES, type Delivery, type GrantClaims, type UserAssertionClaims } from '@runbook/runner-shared/contracts/core';
 import type {
   CapabilityRequest,
@@ -47,7 +48,7 @@ import { Renewer } from './renewer.ts';
 import type { OAuthAccess, OAuthAccessService } from './oauth/access.ts';
 import { getConnection, unavailable } from './oauth/state.ts';
 import type { CredentialRow, SecretStore } from './secrets.ts';
-import { canonicalGroups, groupAllowed, typeImpl } from './types/index.ts';
+import { canonicalGroups, groupAllowed, material, typeImpl } from './types/index.ts';
 import { ATTACHED_VERTEX_FIELD, checkVertexPolicy, type VertexIdentity } from './vertex-identity.ts';
 
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/;
@@ -585,7 +586,7 @@ export class ReleaseService {
         });
         try {
           if (!groupAllowed(opened.groups, claims.group_id)) throw notAllowed('group_not_allowed');
-          await deliver({ fields: { [field]: opened.value.toString('utf8') } }, opened.binding, materialExpiry, this.d.pool);
+          await deliver(material(opened.credential.type, field, opened.value), opened.binding, materialExpiry, this.d.pool);
         } finally {
           opened.value.fill(0);
         }
@@ -727,7 +728,7 @@ export class ReleaseService {
       const opened = await this.d.secrets.openForRelease({ credentialId });
       try {
         return await action(await push(opened.field, opened.version, opened.binding,
-          { fields: { [opened.field]: opened.value.toString('utf8') } }, expires));
+          material(opened.credential.type, opened.field, opened.value), expires));
       } finally {
         opened.value.fill(0);
       }
@@ -745,7 +746,7 @@ export class ReleaseService {
     if (typeof body?.credential_id !== 'string' || !ID.test(body.credential_id)) bad('credential_id');
     const credential = await this.d.secrets.credential(body.credential_id);
     const impl = typeImpl(credential.type);
-    if (credential.type === 'api-key' || credential.type === 'secret' || credential.type === GOOGLE_IDENTITY) {
+    if (credential.type === 'api-key' || credential.type === 'secret' || credential.type === GOOGLE_IDENTITY || credential.type === AWS_KEYS) {
       impl.testRequest(this.d.secrets.binding(credential).binding, credential.config);
     }
     return this.withTestMaterial(credential.id, async ({ releaseId, binding, version }) => {

@@ -583,7 +583,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             answer,
             Err(StoreError::InvalidBatch("slack_app.unavailable"))
         ) {
-            return Err(slack_unavailable(r, &store, &candidates).await);
+            return Err(slack_unavailable(r, &store, &candidates, &record, &directory, now).await);
         }
         if matches!(
             answer,

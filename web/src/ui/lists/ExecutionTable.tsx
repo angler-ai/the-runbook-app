@@ -94,7 +94,9 @@ export function ExecutionTable<T extends Row>({
   return (
     <DataTable
       label="Runs"
-      className={cn('sm:[&_input[type=search]]:max-w-40', className)}
+      className={className}
+      // The run filters already search every run, not only the loaded ones.
+      searchable={!filters}
       statusContent={statusContent}
       numericColumns={['Duration']}
       filters={filters}
@@ -138,7 +140,7 @@ export function ExecutionTable<T extends Row>({
             duration,
           ]),
           cells: visible([
-            <div className="grid min-w-0 gap-0.5 md:w-44 xl:w-52">
+            <div className="grid min-w-0 gap-0.5 md:min-w-44">
               {renderTitle ? (
                 renderTitle(exe)
               ) : onSelectExecution ? (

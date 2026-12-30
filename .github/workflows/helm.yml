@@ -103,3 +103,51 @@ jobs:
       - name: Delete kind cluster
         if: always()
         run: kind delete cluster --name "$KIND_CLUSTER_NAME"
+
+  # The published images may predate the checks this mode needs, so the sandbox
+  # and function images come from the checkout.
+  kind-without-gvisor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      KIND_CLUSTER_NAME: runbook-helm-standard
+      SANDBOX_ISOLATION: standard
+      RUNNER_IMAGE: ${{ inputs.runner_image || 'ghcr.io/angler-ai/runbook-runner@sha256:f6a219713b590af154180602f2660a999fa334b75ba3b8d31b16aa18e988594d' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.8.1'
+          cache: npm
+          cache-dependency-path: runner/package-lock.json
+      - name: Install cluster tools
+        run: |
+          scripts/dev/helm-ci-tools.sh
+          echo "KUBECONFIG=$RUNNER_TEMP/runbook-helm.kubeconfig" >> "$GITHUB_ENV"
+      - run: npm ci --prefix runner
+      # The smoke runs commands through the controller's driver, which redacts
+      # their output and refuses to run without this module.
+      - name: Build the redaction module
+        run: |
+          rustup toolchain install
+          npm run wasm:build --prefix runner
+      - name: Provision kind and Calico
+        run: scripts/dev/helm-kind-cluster.sh
+      - name: Build and load the sandbox and function images
+        run: |
+          load() {
+            docker build -f "runner/$2.Dockerfile" -t "smoke-$2" .
+            docker save "smoke-$2" -o "$RUNNER_TEMP/$2.tar"
+            reference=$(scripts/dev/helm-load-image.sh "$2" "$RUNNER_TEMP/$2.tar")
+            echo "$1=$reference" >> "$GITHUB_ENV"
+          }
+          load SANDBOX_IMAGE sandbox
+          load FUNCTION_IMAGE function-python312
+          load NODE_FUNCTION_IMAGE function-node26
+      - name: Sandbox admission, isolation and network policy
+        run: scripts/dev/helm-sandbox-smoke.sh
+      - name: Delete kind cluster
+        if: always()
+        run: kind delete cluster --name "$KIND_CLUSTER_NAME"

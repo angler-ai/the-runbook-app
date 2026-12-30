@@ -61,9 +61,11 @@ changes first. Check the revision, enter inputs and fields, then choose
 before trying again. Sign in through the browser to test functions.
 
 The run uses a private copy of that saved revision. Steps that need write
-access or whose connection access cannot be verified are blocked. Check the
-step message and choose a read-only connection before testing again. Other
-steps can run and incur costs.
+access or whose connection access cannot be verified are blocked. The test
+dialog lists those steps before you start, and so does
+`runbook run test-check <runbook>`. Neither lists steps inside runbooks it
+calls. Choose a read-only connection for a blocked step before testing again.
+Other steps can run and incur costs.
 
 The **Test** badge and expiry time appear at the top of the run. Tests have
 no report downloads and are deleted after 7 days, even if still open.

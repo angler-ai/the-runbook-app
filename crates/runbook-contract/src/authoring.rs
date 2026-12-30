@@ -218,7 +218,9 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>, schemas: &mut M
             ("POST", path) if path.contains("publish-review") || path.ends_with("/resolve") => {
                 "runbooks:publish"
             }
-            (_, path) if path.contains("function-tests") => "runbooks:write",
+            (_, path) if path.contains("function-tests") || path.ends_with("/test-runs") => {
+                "runbooks:write"
+            }
             ("GET", path) if path.ends_with("function-receipts") => "executions:read",
             ("GET", _) => "runbooks:read",
             _ => "runbooks:write",
@@ -244,7 +246,25 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>, schemas: &mut M
             "auth.forbidden",
             "tokens.project_not_covered"
         ]);
-        let draft_test = route.path.ends_with("/test-runs");
+        let test_check = route.path.ends_with("/test-runs") && route.method == "GET";
+        let draft_test = route.path.ends_with("/test-runs") && !test_check;
+        if test_check {
+            let string = json!({"type":"string"});
+            responses["200"] = json!({
+                "description":"Steps a test would block, in runbook order. Empty when none are.",
+                "content":{"application/json":{"schema":{
+                    "type":"object","required":["revision","blocked_steps"],"additionalProperties":false,
+                    "properties":{
+                        "revision":{"type":"integer","minimum":1},
+                        "blocked_steps":{"type":"array","items":{
+                            "type":"object","required":["step_id","title","code","message"],
+                            "additionalProperties":false,
+                            "properties":{"step_id":string,"title":string,"code":string,"message":string}
+                        }}
+                    }
+                }}}
+            });
+        }
         if draft_test {
             responses["201"] = json!({"description":"Sealed private test run","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ExecutionView"}}}});
         }
@@ -363,7 +383,9 @@ pub(super) fn register_functions(paths: &mut Map<String, Value>, schemas: &mut M
         let mut op = json!({
             "operationId":format!("{}_{}", route.method.to_ascii_lowercase(),
                 route.path.trim_start_matches('/').replace(['/', '{', '}'], "_")),
-            "description":if draft_test {
+            "description":if test_check {
+                "Names the steps a test of the saved draft would block because of their connections. Starts nothing. Steps inside a called runbook are not listed."
+            } else if draft_test {
                 "Human editors can seal a saved revision for seven days. An agent with a reachable host labelled write returns 422 test.write_connection before start. Other steps needing write access are blocked before dispatch."
             } else if reviewing {
                 "A function.binding_unavailable blocker names the step_id and connection and includes a message."

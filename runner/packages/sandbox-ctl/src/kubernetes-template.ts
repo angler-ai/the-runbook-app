@@ -25,9 +25,26 @@ export function runtimeClassName(value = 'gvisor'): string {
   return value;
 }
 
+/** A setup problem in fixed words, safe to log. Startup logs never carry other errors' messages. */
+export class SandboxSetupError extends Error {}
+
+export type SandboxIsolation = 'gvisor' | 'standard';
+
+/** Unset means gVisor. Only the exact word `standard` gives gVisor up. */
+export function sandboxIsolation(value = 'gvisor'): SandboxIsolation {
+  if (value !== 'gvisor' && value !== 'standard') {
+    throw new SandboxSetupError('RUNNER_SANDBOX_ISOLATION (runner.sandbox.isolation) must be gvisor or standard');
+  }
+  return value;
+}
+
 export interface KubernetesSandboxOptions {
   priorityClassName?: string;
+  isolation?: SandboxIsolation;
   runtimeClassName?: string;
+  /** Standard isolation only. A gVisor RuntimeClass carries its own scheduling. */
+  nodeSelector?: Record<string, string>;
+  tolerations?: { key: string; value: string }[];
   namePrefix?: string;
   serviceAccountName?: string;
   labels?: Record<string, string>;
@@ -63,6 +80,12 @@ export function podTemplate(name: string, id: string, claims: Parameters<typeof 
     command: [TRUSTED_HELPER], args: sourceArguments('kube', fn),
     securityContext, resources: { requests: functionRequests, limits: functionRequests },
     volumeMounts: [{ name: 'trusted', mountPath: '/copy' }, { name: 'source', mountPath: '/runbook-source' }] };
+  const placement: { runtimeClassName?: string; nodeSelector?: Record<string, string>; tolerations?: object[] } =
+    options.isolation === 'standard' ? {
+      ...(options.nodeSelector && { nodeSelector: options.nodeSelector }),
+      ...(options.tolerations && { tolerations: options.tolerations.map(({ key, value }) =>
+        ({ key, operator: 'Equal', value, effect: 'NoSchedule' })) }),
+    } : { runtimeClassName: runtimeClassName(options.runtimeClassName) };
   return {
     apiVersion: 'v1',
     kind: 'Pod',
@@ -71,7 +94,7 @@ export function podTemplate(name: string, id: string, claims: Parameters<typeof 
     },
     spec: {
       ...(options.priorityClassName && { priorityClassName: options.priorityClassName }),
-      runtimeClassName: runtimeClassName(options.runtimeClassName),
+      ...placement,
       serviceAccountName: options.serviceAccountName ?? 'sandbox',
       automountServiceAccountToken: false, enableServiceLinks: false,
       restartPolicy: 'Never', activeDeadlineSeconds: Math.ceil(timeoutMs / 1000),

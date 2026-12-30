@@ -1,3 +1,4 @@
+import { awsDestinations } from '../../../../runner/packages/shared/src/aws-services.ts';
 import { oauthBinding } from '../../../../runner/packages/shared/src/oauth-binding.ts';
 import { secretManagerReference } from '../../../../runner/packages/shared/src/credential-source.ts';
 import {
@@ -69,7 +70,10 @@ export function destinationBinding(input: DestinationConfig): Record<string, unk
       ? {}
       : { secret_source: secretManagerReference(config.secret_source) };
   if (config.auth_placement !== undefined && type !== 'api-key') return invalid();
-  if (config.secret_source !== undefined && (type === 'mcp-oauth' || type === 'google-identity'))
+  if (
+    config.secret_source !== undefined &&
+    (type === 'mcp-oauth' || type === 'google-identity' || type === 'aws-keys')
+  )
     return invalid();
   switch (type) {
     case 'api-key': {
@@ -142,6 +146,8 @@ export function destinationBinding(input: DestinationConfig): Record<string, unk
         ...(config.test !== undefined && { test: testRequest(config.test) }),
       };
     }
+    case 'aws-keys':
+      return { ...awsDestinations(config), groups };
     case 'model-provider': {
       const provider = text(config.provider);
       if (!Object.hasOwn(providerHeaders, provider)) return invalid();

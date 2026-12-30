@@ -606,6 +606,8 @@ function EditorSession({
     }
     if (error.code === 'slack_app.unavailable' || error.code === 'function.binding_unavailable')
       return { tone: 'alert', text: error.message };
+    if (error.code === 'spec.skill_path')
+      return { tone: 'alert', text: error.errors[0]?.message ?? error.message };
     if (error.code === 'runbook.git_managed') {
       return {
         tone: 'alert',

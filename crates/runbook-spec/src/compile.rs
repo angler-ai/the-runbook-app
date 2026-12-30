@@ -4,6 +4,9 @@ use runbook_model::{TeamId, UserId};
 use std::collections::BTreeMap;
 
 pub const MAX_COMPILE_CONTEXT_BYTES: usize = 1_048_576;
+/// A `spec.skills` path that leaves the project folder. Drafts with it are
+/// not saved either: Git sync cannot write such a path.
+pub const SKILL_PATH: &str = "spec.skill_path";
 pub const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Debug)]
 pub struct CompileContext {
@@ -230,6 +233,39 @@ pub fn compile_with_functions(
     compile_inner(spec, context, Some(options))
 }
 
+/// Publish-time only, like the output cap: a version published before this
+/// check still restores and runs.
+fn skill_paths(ir: &NormalizedRunbook, spec: &Spec) -> Result<(), Vec<Diagnostic>> {
+    let errors: Vec<_> = ir
+        .skills
+        .iter()
+        .filter(|(_, reference)| {
+            !reference.starts_with("skill://")
+                && crate::functions::project_path(reference).is_none()
+        })
+        .map(|(alias, reference)| {
+            let mut found = error(SKILL_PATH).remove(0);
+            found.path = format!(
+                "/spec/skills/{}",
+                alias.replace('~', "~0").replace('/', "~1")
+            );
+            found.message = Some(format!(
+                "The skill path {reference:?} must stay inside the project folder. Use a path such as ./skills/{}, without .. parts.",
+                reference
+                    .rsplit('/')
+                    .find(|part| !matches!(*part, "" | "." | ".."))
+                    .unwrap_or("my-skill")
+            ));
+            crate::scopes::locate(found, &spec.source_spans)
+        })
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
 fn compile_inner(
     spec: &Spec,
     context: &CompileContext,
@@ -239,6 +275,7 @@ fn compile_inner(
         return Err(error("spec.unsupported_profile"));
     }
     let mut ir = crate::normalize(spec)?;
+    skill_paths(&ir, spec)?;
     let feature_path = spec.function_feature_path();
     if let Some(path) = &feature_path {
         let Some(options) = options else {

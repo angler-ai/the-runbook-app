@@ -457,6 +457,7 @@ fn management_visibility_tracks_actor_kind_and_fails_closed() {
             "create_invitation",
             "change_run_comment",
             "test_runbook_draft",
+            "check_runbook_draft_test",
             "record_late_result",
             "list_slack_apps",
             "get_publish_policy",

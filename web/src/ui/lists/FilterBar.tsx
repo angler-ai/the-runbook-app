@@ -95,11 +95,14 @@ export function FilterBar({
   return (
     <div
       data-slot="filter-bar"
-      className={cn('flex min-w-0 flex-wrap items-center gap-2 text-xs', className)}
+      className={cn('grid min-w-0 items-end gap-2 text-xs sm:grid-cols-2', className)}
     >
       {/* Runbook filter: the shared Select over the catalog when given */}
       {runbookOptions ? (
-        <div className="relative min-w-0 w-full sm:w-44">
+        <div className="grid min-w-0 gap-1">
+          <span aria-hidden="true" className="text-xs font-medium">
+            Runbook
+          </span>
           <Select
             value={runbook === '' ? 'all' : runbook}
             onValueChange={(value) => onRunbookChange?.(value === 'all' ? '' : value)}
@@ -121,7 +124,7 @@ export function FilterBar({
           </Select>
         </div>
       ) : onRunbookChange ? (
-        <div className="relative min-w-0 w-full sm:w-44">
+        <div className="relative min-w-0">
           <Search
             className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-fg-muted pointer-events-none"
             aria-hidden="true"
@@ -148,72 +151,79 @@ export function FilterBar({
       ) : null}
 
       {/* Tag filter input */}
-      <div className="relative min-w-0 w-full sm:w-36">
-        <TagIcon
-          className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-fg-muted pointer-events-none"
-          aria-hidden="true"
-        />
-        <Input
-          type="text"
-          aria-label="Filter by tag"
-          aria-describedby={tagHint}
-          placeholder="Tag"
-          value={tagInput}
-          onChange={(e) => setTagInput(e.target.value)}
-          onKeyDown={handleTagInputKeyDown}
-          className="pl-8 pr-14 text-sm"
-        />
-        <span id={tagHint} className="sr-only">
-          Press Enter to add the tag.
+      <div className="grid min-w-0 gap-1">
+        <span aria-hidden="true" className="text-xs font-medium">
+          Tag
         </span>
-        <kbd
-          aria-hidden="true"
-          className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-border px-1 font-sans text-xs text-fg-muted"
-        >
-          Enter
-        </kbd>
+        <div className="relative min-w-0">
+          <TagIcon
+            className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-fg-muted pointer-events-none"
+            aria-hidden="true"
+          />
+          <Input
+            type="text"
+            aria-label="Filter by tag"
+            aria-describedby={tagHint}
+            placeholder="Tag"
+            value={tagInput}
+            onChange={(e) => setTagInput(e.target.value)}
+            onKeyDown={handleTagInputKeyDown}
+            className="pl-8 pr-14 text-sm"
+          />
+          <span id={tagHint} className="sr-only">
+            Press Enter to add the tag.
+          </span>
+          <kbd
+            aria-hidden="true"
+            className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-border px-1 font-sans text-xs text-fg-muted"
+          >
+            Enter
+          </kbd>
+        </div>
       </div>
 
-      {/* Reset button */}
-      {hasActiveFilters && onReset && (
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={onReset}
-          className="px-2 text-fg-muted hover:text-fg text-xs gap-1"
-        >
-          <RotateCcw className="size-3" aria-hidden="true" />
-          Reset
-        </Button>
-      )}
+      <div className="col-span-full flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Status filters">
+          <span className="sr-only">Status:</span>
+          {ALL_STATUSES.map((status) => {
+            const isSelected = statuses.includes(status);
+            return (
+              <button
+                key={status}
+                type="button"
+                role="checkbox"
+                aria-checked={isSelected}
+                onClick={() => toggleStatus(status)}
+                className={cn(
+                  'inline-flex min-h-11 sm:min-h-[34px] items-center px-2 rounded-md text-xs font-medium transition-colors cursor-pointer border select-none',
+                  isSelected
+                    ? 'bg-accent-subtle text-accent-strong border-accent'
+                    : 'bg-surface text-fg-muted border-edge shadow-card hover:bg-hover hover:text-fg',
+                )}
+              >
+                <span className="capitalize">{status}</span>
+              </button>
+            );
+          })}
+        </div>
 
-      <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Status filters">
-        <span className="sr-only">Status:</span>
-        {ALL_STATUSES.map((status) => {
-          const isSelected = statuses.includes(status);
-          return (
-            <button
-              key={status}
-              type="button"
-              role="checkbox"
-              aria-checked={isSelected}
-              onClick={() => toggleStatus(status)}
-              className={cn(
-                'inline-flex min-h-11 sm:min-h-[34px] items-center px-2 rounded-md text-xs font-medium transition-colors cursor-pointer border select-none',
-                isSelected
-                  ? 'bg-accent-subtle text-accent-strong border-accent'
-                  : 'bg-surface text-fg-muted border-edge shadow-card hover:bg-hover hover:text-fg',
-              )}
-            >
-              <span className="capitalize">{status}</span>
-            </button>
-          );
-        })}
+        {/* Reset button */}
+        {hasActiveFilters && onReset && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onReset}
+            className="px-2 text-fg-muted hover:text-fg text-xs gap-1"
+          >
+            <RotateCcw className="size-3" aria-hidden="true" />
+            Reset
+          </Button>
+        )}
       </div>
 
       {/* Active tag pills */}
       {tags.length > 0 && (
-        <div className="flex w-full flex-wrap items-center gap-1.5 wrap-anywhere">
+        <div className="col-span-full flex flex-wrap items-center gap-1.5 wrap-anywhere">
           <span className="text-xs font-medium text-fg-muted mr-1">Active tags</span>
           {tags.map((tag) => (
             <span

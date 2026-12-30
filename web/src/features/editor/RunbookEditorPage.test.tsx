@@ -949,6 +949,55 @@ it('explains function refusals and shows draft diagnostics in the editor', async
   expect(diagnostics()).toHaveTextContent('unknown team oncall');
 });
 
+it('names the steps a test would block before it starts', async () => {
+  const user = userEvent.setup();
+  server.use(
+    http.get('*/v1/meta', () => HttpResponse.json({ capabilities: { recovery: true } })),
+    http.get('*/v1/projects/:p/members', () =>
+      HttpResponse.json({ items: [{ user_id: 'usr_01ARZ3NDEKTSV4RRFFQ69G5FAA', role: 'editor' }] }),
+    ),
+    http.get('*/v1/runbooks/:rb/test-runs', () =>
+      HttpResponse.json({
+        revision: 2,
+        blocked_steps: [
+          {
+            step_id: 'post',
+            title: 'Post the result',
+            code: 'test.write_connection',
+            message: 'This step needs write access.',
+          },
+        ],
+      }),
+    ),
+    ...editorHandlers(state()),
+  );
+  renderEditor(fakeCompiler(() => []));
+  await user.click(await screen.findByRole('button', { name: 'Test draft' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Test draft' });
+  expect(await within(dialog).findByRole('listitem')).toHaveTextContent(
+    'Post the result: This step needs write access.',
+  );
+  // A notice, not a refusal: the steps before it can still be tested.
+  expect(within(dialog).getByRole('button', { name: 'Start test' })).toBeEnabled();
+});
+
+it('names the skill path when a save is refused', async () => {
+  const user = userEvent.setup();
+  const message = 'Skill path "../other/skills/x" must stay in the project.';
+  server.use(
+    http.patch('*/v1/runbooks/:rb/draft', () =>
+      problem(422, 'spec.skill_path', [
+        { ...unknownTeam, code: 'spec.skill_path', path: 'spec.skills[0]', message },
+      ]),
+    ),
+    ...editorHandlers(state()),
+  );
+  renderEditor(fakeCompiler(() => []));
+  await edit(EDITED);
+  await user.click(await screen.findByRole('button', { name: 'Save draft' }));
+  expect(await screen.findByText(message)).toBeVisible();
+});
+
 it.each([
   [false, 'editor'],
   [true, 'operator'],

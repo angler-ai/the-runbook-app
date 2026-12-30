@@ -23,7 +23,6 @@ import { StepActions } from './StepActions';
 import { FollowupTags, StepLabels } from '../../ui/status';
 import {
   buildChecklistSections,
-  computeChecklistProgress,
   extractLeafItems,
   formatTime,
   waitingOnLabel,
@@ -206,6 +205,9 @@ export interface RunChecklistViewProps {
   me: Parameters<typeof StepActions>[0]['me'];
   capabilities: Parameters<typeof StepActions>[0]['capabilities'];
   runPaused: boolean;
+  /** Top-level steps that were skipped or cancelled, as the page's Details count them. */
+  skipped: number;
+  cancelled: number;
 }
 
 export function RunChecklistView({
@@ -217,17 +219,17 @@ export function RunChecklistView({
   me,
   capabilities,
   runPaused,
+  skipped,
+  cancelled,
 }: RunChecklistViewProps) {
   const header = doc.header;
   const sections = buildChecklistSections(doc, outline);
   const allLeafItems = extractLeafItems(sections);
-  const progress = computeChecklistProgress(allLeafItems);
-  const percent =
-    progress.total > 0
-      ? Math.round((Math.min(progress.done, progress.total) / progress.total) * 100)
-      : header.status === 'succeeded'
-        ? 100
-        : 0;
+  // The server's count, the same one Details, the API and the CLI show: a
+  // loop or group is one step however many items it ran.
+  const total = header.progress?.total ?? 0;
+  const done = Math.min(header.progress?.done ?? 0, total);
+  const label = `${done} of ${total} ${total === 1 ? 'step' : 'steps'}`;
   const nextUpItems = allLeafItems.filter(
     (item) => item.status === 'ready' || item.status === 'waiting' || item.status === 'claimed',
   );
@@ -259,43 +261,43 @@ export function RunChecklistView({
         </div>
 
         {/* Progress bar at the top */}
-        <div
-          data-slot="checklist-progress"
-          className="rounded-md border border-border bg-surface-raised p-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="text-sm font-semibold text-fg">
-                {progress.done} of {progress.total} done
-              </span>
-              <div
-                role="progressbar"
-                aria-valuenow={progress.done}
-                aria-valuemin={0}
-                aria-valuemax={progress.total}
-                aria-label={`${progress.done} of ${progress.total} done`}
-                className="relative h-2 w-36 overflow-hidden rounded-full bg-hover"
-              >
-                <div
-                  className="absolute inset-y-0 left-0 rounded-full bg-accent transition-[width] duration-300"
-                  style={{ width: `${percent}%` }}
-                />
+        {total + skipped + cancelled > 0 ? (
+          <div
+            data-slot="checklist-progress"
+            className="rounded-md border border-border bg-surface-raised p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {total > 0 ? (
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-sm font-semibold text-fg">{label}</span>
+                  <div
+                    role="progressbar"
+                    aria-valuenow={done}
+                    aria-valuemin={0}
+                    aria-valuemax={total}
+                    aria-label={`${label} done`}
+                    className="relative h-2 w-36 overflow-hidden rounded-full bg-hover"
+                  >
+                    <div
+                      className="absolute inset-y-0 left-0 rounded-full bg-accent transition-[width] duration-300"
+                      style={{ width: `${Math.round((done / total) * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              ) : null}
+              <div className="flex items-center gap-3 text-xs">
+                {skipped > 0 ? (
+                  <span className="text-status-skipped-fg font-medium">{skipped} skipped</span>
+                ) : null}
+                {cancelled > 0 ? (
+                  <span className="text-status-cancelled-fg font-medium">
+                    {cancelled} cancelled
+                  </span>
+                ) : null}
               </div>
             </div>
-            <div className="flex items-center gap-3 text-xs">
-              {progress.skipped > 0 ? (
-                <span className="text-status-skipped-fg font-medium">
-                  {progress.skipped} skipped
-                </span>
-              ) : null}
-              {progress.cancelled > 0 ? (
-                <span className="text-status-cancelled-fg font-medium">
-                  {progress.cancelled} cancelled
-                </span>
-              ) : null}
-            </div>
           </div>
-        </div>
+        ) : null}
       </header>
 
       {/* Next Up: steps ready or waiting now */}

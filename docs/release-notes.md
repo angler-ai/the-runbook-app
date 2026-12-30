@@ -2,9 +2,93 @@
 
 Changes an operator should read before upgrading, newest first.
 
+## 0.8.2
+
+Released 2026-12-30.
+
+Agents can run AWS commands without seeing the keys, function steps that follow
+each other start sooner, agents keep working after an upgrade, and the
+Kubernetes runner can run on clusters without gVisor.
+
+### AWS
+
+- **AWS CLI.** Agents can run `aws` commands. The sandbox image includes the
+  AWS CLI, which adds about 68 MB to its first download. You can also
+  [add other command-line tools](/runner/environments/#add-a-cli-to-the-sandbox-image).
+- **AWS keys connection.** Choose the regions and services an agent can reach.
+  The keys stay in the vault, and the gateway signs each request. Function
+  steps can use the same connection. See
+  [AWS keys](/runner/credentials/#use-the-aws-cli).
+- A connection labelled `read` allows only known lookup actions. Your AWS policy
+  is still the real limit, so use a dedicated IAM user with a narrow policy.
+- S3, temporary session keys and roles aren't supported yet. AWS keys don't
+  work in Anthropic's cloud sandbox. Use a self-hosted sandbox.
+
+### Runner
+
+- **Shorter gap between function steps.** A successful step is reported before
+  its sandbox finishes closing. Runners need a capacity of 2 or more to get the
+  full benefit. The Docker and Helm default is 1.
+- **Agents keep working after an upgrade.** An agent on an Environment without
+  a custom image uses the sandbox image of the installed release. You no longer
+  need to publish it again. Custom images stay pinned.
+- **Clusters without gVisor.** Set `runner.sandbox.isolation: standard` in the
+  Helm chart. Code in a sandbox then shares the node's kernel, so run sandboxes
+  on separate nodes. The runner refuses work if the cluster doesn't block
+  sandbox network access. gVisor stays the default, and the runner never turns
+  it off by itself. The runner status shows the mode. See
+  [Clusters without gVisor](/runner/kubernetes/#clusters-without-gvisor).
+- **Clearer blocked requests.** When the gateway blocks a sandbox request, the
+  error says what blocked it and which setting to change. Saving an agent or a
+  connection warns about hosts your organization doesn't allow.
+- Self-hosted Anthropic sandboxes accept custom images saved by tag.
+
+### Runbooks and runs
+
+- **Test draft** lists the steps a test would block before you start it. Also
+  available as `runbook run test-check` and the `check_runbook_draft_test` tool.
+- A skill path that leaves the project folder, such as `../other/skills/x`, is
+  refused when you validate, save or publish. So are absolute paths, a trailing
+  slash, and any of `\ : ? # %`. `skill://` references still work. Published
+  versions keep running. If one stops Git sync for a project, publish the
+  runbook with a valid path.
+- A run shows the same step count everywhere. A loop or group counts as one
+  step.
+
+### Web app
+
+- **Create with agent** opens the steps to connect MCP, install the skill and
+  start with a prompt.
+- Pages line up better on phones, tablets and wide screens.
+- Links to app pages in summaries, assistant replies and run results open
+  without reloading the page.
+- A settings link to a tab you can't see opens **Members**.
+
+### Slack
+
+- Emails and phone numbers written with backslash escapes are now redacted.
+- Publishing tells people who manage Slack apps whether an app doesn't exist or
+  doesn't allow the project.
+
+### Upgrading to 0.8.2
+
+- Apply the core and runner database migrations before the new version serves
+  traffic, as usual. Back up both databases first.
+
+### Rolling back to 0.8.1
+
+- Leave the migrations in place. 0.8.1 starts on the newer database only with
+  `RUNBOOK_ALLOW_NEWER_SCHEMA=true` (`core.allowNewerSchema: true` in Helm).
+  The Docker update script sets it for you.
+- Agents published on 0.8.2 use an image that 0.8.1 doesn't approve. Publish
+  them again after you roll back.
+- Roll back every runner process together.
+- 0.8.1 refuses AWS keys connections. They work again after you upgrade.
+- 0.8.1 needs gVisor on Kubernetes. Remove `runner.sandbox.isolation` first.
+
 ## 0.8.1
 
-Released 2026-12-29.
+Released 2026-12-30.
 
 Adds AI summaries of pages, and Slack agents that can mention the person who
 asked. Summaries are off until an organization administrator turns them on.

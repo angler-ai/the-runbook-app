@@ -649,6 +649,15 @@ pub struct ExecutionProgressView {
     pub total: u32,
 }
 
+/// A step a draft test would block instead of running.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DraftTestBlock {
+    pub step_id: String,
+    pub title: String,
+    pub code: String,
+    pub message: String,
+}
+
 /// LANG4: a `call` step's link to the child execution it runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StepCallView {

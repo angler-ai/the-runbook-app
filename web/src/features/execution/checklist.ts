@@ -29,27 +29,6 @@ export function isLeafStep(kind?: string | null): boolean {
   return !kind || !STRUCTURAL_KINDS.has(kind);
 }
 
-export interface ChecklistProgress {
-  done: number;
-  total: number;
-  skipped: number;
-  cancelled: number;
-}
-
-export function computeChecklistProgress(items: ChecklistStepItem[]): ChecklistProgress {
-  const progress = { done: 0, total: 0, skipped: 0, cancelled: 0 };
-  for (const { status } of items) {
-    if (status === 'skipped') {
-      progress.skipped++;
-      continue;
-    }
-    progress.total++;
-    if (status === 'succeeded') progress.done++;
-    if (status === 'cancelled') progress.cancelled++;
-  }
-  return progress;
-}
-
 export function waitingOnLabel(
   step?: StepView,
   section?: StepSection,

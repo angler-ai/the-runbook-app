@@ -28,6 +28,7 @@ export interface StepOptions {
   /** The agent's vault-server ceiling (default: the step's servers). */
   agentVaultServers?: AnthropicStep['agent_vault_servers'];
   vaultEnvCredentials?: string[];
+  unsignedAwsCredentials?: string[];
   /** The provider's workspace (`wrkspc_test`, the fake's, by default; null leaves it out). */
   workspaceId?: string | null;
 }
@@ -75,5 +76,6 @@ export function makeStep(opts: StepOptions = {}): AnthropicStep {
     mcp_vault_servers: opts.mcpVaultServers ?? [],
     agent_vault_servers: opts.agentVaultServers ?? (opts.mcpVaultServers ?? []).map(({ name, url, tools }) => ({ name, url, tools })),
     vault_env_credentials: opts.vaultEnvCredentials ?? [],
+    ...(opts.unsignedAwsCredentials && { unsigned_aws_credentials: opts.unsignedAwsCredentials }),
   };
 }

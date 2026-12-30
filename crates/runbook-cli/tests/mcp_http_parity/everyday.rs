@@ -646,6 +646,7 @@ fn check_tools(transport: &mut dyn Transport, base: &Value, on: bool) {
         "change_run_comment",
         "reassign_step",
         "test_runbook_draft",
+        "check_runbook_draft_test",
     ] {
         assert_eq!(has(name), on, "{name}");
     }

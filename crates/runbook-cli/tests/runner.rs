@@ -1080,6 +1080,7 @@ fn doctor_fails_for_missing_anthropic_agent_cost_cap() {
         Reply::json(
             200,
             json!({"install_id":INSTALL,"status":"online","version":"1",
+            "warnings":["Sandboxes share the kernel."],
             "groups":[{"id":"group","kind":"anthropic","projects":[PRJ]}],
             "runners":[{"id":"anthropic","kind":"anthropic","status":"ready","version":"1","last_heartbeat_at": chrono::Utc::now().timestamp_millis(),"decision_contract":1}]}),
         ),
@@ -1118,6 +1119,13 @@ fn doctor_fails_for_missing_anthropic_agent_cost_cap() {
         findings
             .iter()
             .any(|item| item["check"] == "Runner anthropic decisions" && item["status"] == "ok")
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|item| item["check"] == "Sandbox isolation"
+                && item["status"] == "warn"
+                && item["detail"] == "Sandboxes share the kernel.")
     );
     server.join().unwrap();
 }

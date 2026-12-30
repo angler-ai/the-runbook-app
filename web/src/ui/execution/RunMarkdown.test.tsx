@@ -1,5 +1,6 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { AppNavigation } from '../AppLink';
 import { RunMarkdown } from './RunMarkdown';
 
 async function renderMarkdown(text: string) {
@@ -10,6 +11,29 @@ async function renderMarkdown(text: string) {
 }
 
 describe('RunMarkdown', () => {
+  it('opens links to this app in place and other links in a new tab', async () => {
+    const follow = vi.fn();
+    const app = location.origin + '/x/exe_1';
+    const text = `Result: [this run](${app}), [a file](${location.origin}/api/file) and [docs](https://docs.test/a)`;
+    render(
+      <AppNavigation value={follow}>
+        <RunMarkdown text={text} />
+      </AppNavigation>,
+    );
+    const link = await screen.findByRole('link', { name: 'this run' });
+    expect(link).toHaveAttribute('href', app);
+    expect(link).not.toHaveAttribute('target');
+    expect(fireEvent.click(link)).toBe(false);
+    expect(follow).toHaveBeenCalledExactlyOnceWith('/x/exe_1');
+    // A new tab or window stays with the browser.
+    link.addEventListener('click', (event) => event.preventDefault());
+    fireEvent.click(link, { metaKey: true });
+    fireEvent.click(link, { ctrlKey: true });
+    expect(follow).toHaveBeenCalledOnce();
+    for (const name of ['a file', 'docs'])
+      expect(screen.getByRole('link', { name })).toHaveAttribute('target', '_blank');
+  });
+
   it('renders deep blockquotes literally without parsing them', async () => {
     // This used to wait (with the default one-second timeout) for the lazily
     // loaded parser to overflow the stack, which flaked on a busy machine.

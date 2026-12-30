@@ -272,7 +272,7 @@ export function Controls(props: ReportProps & { runner?: boolean }) {
           Reset
         </Button>
       )}
-      <span className="text-xs text-fg-muted sm:ml-auto">
+      <span className="text-xs text-fg-muted">
         {filters.from} to {filters.to} · {filters.tz}
       </span>
     </div>

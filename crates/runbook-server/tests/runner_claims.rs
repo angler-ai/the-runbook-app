@@ -2887,3 +2887,77 @@ async fn draft_test_rejects_write_host_before_committing() {
         assert_eq!(count.get::<_, i64>(0), 0);
     }).await;
 }
+
+#[tokio::test]
+#[ignore = "private PostgreSQL and release switch"]
+async fn draft_test_check_names_blocked_steps_before_the_start() {
+    if !runbook_server::v06_formats_enabled() {
+        return;
+    }
+    with_fixture(async |f| {
+        let reg = f.register_runner(URL).await;
+        f.allow_project(&reg).await;
+        let mut entry = agent(f, &reg, "v1", 1.0);
+        entry["ceiling"]["hosts"] = json!([]);
+        entry["ceiling"]["credentials"] =
+            json!([{"id":"secret","name":"warehouse","label":"write","delivery":["proxy"]}]);
+        sync(f, &reg, entry).await;
+        let source = |step: Value| json!({
+            "apiVersion":"therunbook.app/v1","kind":"Runbook","metadata":{"id":"query","title":"Query"},
+            "spec":{"steps":[{"id":"look","title":"Look","actor":"human"},{"id":"group","steps":[step]}]}
+        }).to_string();
+        let agent_step = json!({"id":"load","title":"Load rows","actor":"agent",
+            "agent":{"name":"deploy-checker","max_cost_usd":0.5}});
+        let book = f.call("POST", &format!("/v1/projects/{}/runbooks", f.project),
+            &f.token, json!({"source":source(agent_step)})).await;
+        assert_eq!(book.status, 201, "{}", book.body);
+        let rb = book.body["runbook_id"].as_str().unwrap();
+        let path = format!("/v1/runbooks/{rb}/test-runs");
+        let check = f.call("GET", &path, &f.token, Value::Null).await;
+        assert_eq!(check.status, 200, "{}", check.body);
+        assert_eq!(check.body, json!({"revision":1,"blocked_steps":[{
+            "step_id":"load","title":"Load rows","code":"test.write_connection",
+            "message":"This step needs write access."
+        }]}));
+        // The check starts nothing, and the steps before the blocked one can still be tested.
+        let count = f.sql().await.client()
+            .query_one("SELECT count(*) FROM runbook.draft_test", &[]).await.unwrap();
+        assert_eq!(count.get::<_, i64>(0), 0);
+        let start = f.request("POST", &path, Some(&f.token),
+            &[("if-match", &book.headers["etag"]), ("idempotency-key", "start")], json!({})).await;
+        assert_eq!(start.status, 201, "{}", start.body);
+
+        let human = json!({"id":"load","title":"Load rows","actor":"human"});
+        let saved = f.request("PATCH", &format!("/v1/runbooks/{rb}/draft"), Some(&f.token),
+            &[("if-match", &book.headers["etag"])], json!({"source":source(human)})).await;
+        assert_eq!(saved.status, 200, "{}", saved.body);
+        let check = f.call("GET", &path, &f.token, Value::Null).await;
+        assert_eq!(check.body, json!({"revision":2,"blocked_steps":[]}));
+    }).await;
+}
+
+#[tokio::test]
+#[ignore = "private PostgreSQL"]
+async fn drafts_with_a_skill_path_outside_the_project_are_not_saved() {
+    with_fixture(async |f| {
+        let source = |path: &str| json!({
+            "apiVersion":"therunbook.app/v1","kind":"Runbook","metadata":{"id":"query","title":"Query"},
+            "spec":{"skills":{"check":path},"steps":[{"id":"look","title":"Look","actor":"human"}]}
+        }).to_string();
+        let create = format!("/v1/projects/{}/runbooks", f.project);
+        let refused = |r: &crate::runner_fixture::Reply| {
+            assert_eq!(r.status, 422, "{}", r.body);
+            assert_eq!(r.code(), "spec.skill_path");
+            let message = r.body["errors"][0]["message"].as_str().unwrap();
+            assert!(message.contains("../other/skills/x"), "{message}");
+        };
+        refused(&f.call("POST", &create, &f.token, json!({"source":source("../other/skills/x")})).await);
+        let book = f.call("POST", &create, &f.token, json!({"source":source("./skills/x")})).await;
+        assert_eq!(book.status, 201, "{}", book.body);
+        let draft = format!("/v1/runbooks/{}/draft", book.body["runbook_id"].as_str().unwrap());
+        refused(&f.request("PATCH", &draft, Some(&f.token), &[("if-match", &book.headers["etag"])],
+            json!({"source":source("../other/skills/x")})).await);
+        let kept = f.call("GET", &draft, &f.token, Value::Null).await;
+        assert_eq!(kept.body["revision"], 1);
+    }).await;
+}

@@ -55,6 +55,13 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
       const visited = new Set<string>();
       const signal = AbortSignal.timeout(10_000);
       let cursor: string | undefined;
+      // Both reads cross the network to the core, so start them together.
+      const pendingInvocations = invocationAccess && core(
+        `/function-invocations?${new URLSearchParams({ group, protocol: '1', ...(project && { project }) })}`,
+        undefined, signal, invocationAccess.token)
+        .then((response) => response.json() as Promise<{ items: Array<{
+          invocation_id: string; project_id: string; execution_id: string; ready_at: number; function: ReadyItem['function'];
+        }> }>).catch(() => undefined);
       do {
         const query = new URLSearchParams({ group, limit: '100', decision_contract: String(DECISION_CONTRACT), function_protocol_version: String(FUNCTION_PROTOCOL) });
         if (cursor) query.set('cursor', cursor);
@@ -74,13 +81,8 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
         }
       } while (cursor);
 
-      if (invocationAccess) {
-        const query = new URLSearchParams({ group, protocol: '1' });
-        if (project) query.set('project', project);
-        const invocations = await core(`/function-invocations?${query}`, undefined, signal, invocationAccess.token)
-          .then((response) => response.json() as Promise<{ items: Array<{
-            invocation_id: string; project_id: string; execution_id: string; ready_at: number; function: ReadyItem['function'];
-          }> }>).catch(() => undefined);
+      if (pendingInvocations) {
+        const invocations = await pendingInvocations;
         for (const item of invocations?.items ?? []) {
           if (!/^inv_[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(item.invocation_id)) continue;
           items.push({ step_run_id: item.invocation_id, execution_id: item.execution_id,
@@ -113,12 +115,14 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
         if (!value || !Number.isSafeInteger(value.free_slots) || value.free_slots! < 0) {
           throw new HttpError(400, 'scheduler.invalid', 'invalid admission request');
         }
+        const received = performance.now();
         const { rows: [runner] } = await db.query<Runner>('SELECT runner_id, group_id, capacity FROM runners WHERE runner_id = $1', [runnerId]);
         if (!runner) throw new HttpError(404, 'scheduler.runner_unavailable', 'runner unavailable');
         const token = value.ready_claim_token;
         const invocationAccess = caller === 'worker' && value.invocation_protocol_version === 1 &&
           typeof token === 'string' && /^[A-Za-z0-9_.~-]{1,256}$/.test(token) ? { worker: runnerId, token } : undefined;
         const queue = await refresh(runner.group_id, undefined, invocationAccess);
+        const refreshed = performance.now();
         await attributeLegacySlots(db, options.orgId, options.requireDefaultEnvironment);
         const now = new Date();
         await reapSlots(db, now);
@@ -222,6 +226,8 @@ export function scheduler(options: { db: pg.Pool; coreUrl: string; installId: st
         for (let offset = 0; offset < waiting.length; offset += 100) {
           await core('/waiting', { items: waiting.slice(offset, offset + 100) }).catch(() => undefined);
         }
+        if (items.length) options.log?.info('work admitted', { runner_id: runnerId, count: items.length,
+          ready_ms: Math.round(refreshed - received), ms: Math.round(performance.now() - received) });
         return { body: { items } };
       } },
     { method: 'POST', path: '/internal/slots/{slot_id}/release', callers: ['worker', 'anthropic'],

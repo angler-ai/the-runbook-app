@@ -93,7 +93,7 @@ export function claimExecutor(config: Config, clients: ReturnType<typeof workerC
             if (error.status === 402) throw new StepStopped(error.budgetDetail ?? `limit:${error.level ?? 'unknown'}`);
             if (error.code === 'sandbox.image_not_approved') throw new StepStopped('environment_image_not_approved');
             if (error.code === 'sandbox.unavailable' && error.reason) throw new StepStopped(error.reason);
-            if (error.code === 'sandbox.runtime_attestation_failed') throw new StepStopped('The sandbox failed its runtime check.');
+            if (error.code === 'sandbox.runtime_attestation_failed') throw new StepStopped(error.reason ?? 'The sandbox failed its runtime check.');
           }
           throw new StepStopped(sandboxStart.unavailable);
         }

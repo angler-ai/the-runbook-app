@@ -76,7 +76,7 @@ func commandEnv(input request) []string {
 	for _, name := range []string{"NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"} {
 		env[name] = ""
 	}
-	for _, name := range []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO", "PIP_CERT"} {
+	for _, name := range []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO", "PIP_CERT", "AWS_CA_BUNDLE"} {
 		env[name] = kubeCA
 	}
 	env["HOME"] = "/workspace"
@@ -398,6 +398,10 @@ func main() {
 			}
 		case "attest":
 			os.Exit(runtimeProbe())
+		case "attest-standard":
+			if len(os.Args) == 3 {
+				os.Exit(standardProbe(os.Args[2]))
+			}
 		case "probe-docker":
 			if len(os.Args) == 3 {
 				os.Exit(isolationProbe(false, os.Getenv("HTTPS_PROXY"), os.Args[2]))

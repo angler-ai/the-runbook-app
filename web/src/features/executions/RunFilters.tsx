@@ -56,21 +56,16 @@ export function RunFilters({
     <>
       <Button
         variant="secondary"
-        className="sm:hidden"
+        className="justify-self-start sm:hidden"
         aria-expanded={open}
         aria-controls={id}
         onClick={() => setOpen(!open)}
       >
         Filters{invalid ? ' · Check dates' : ''}
       </Button>
-      <div
-        id={id}
-        className={
-          (open ? 'flex ' : 'hidden ') + 'sm:flex w-full min-w-0 flex-wrap items-end gap-2'
-        }
-      >
-        <div className="grid w-full min-w-0 gap-2 sm:grid-cols-2 xl:grid-cols-5">
-          <Label className="grid gap-1 text-xs">
+      <div id={id} className={(open ? '' : 'hidden ') + '@container w-full min-w-0 sm:block'}>
+        <div className="grid min-w-0 grid-cols-1 items-end gap-2 @min-[24rem]:grid-cols-2 @min-[40rem]:grid-cols-4 @min-[80rem]:grid-cols-7">
+          <Label className="grid min-w-0 gap-1 text-xs">
             Search title or tags
             <Input type="search" value={text} onChange={(e) => setText(e.target.value)} />
           </Label>
@@ -120,13 +115,13 @@ export function RunFilters({
               />
             </Label>
           ))}
+          {invalid && (
+            <p role="alert" className="col-span-full text-sm">
+              From must be on or before Through.
+            </p>
+          )}
+          {children}
         </div>
-        {invalid && (
-          <p role="alert" className="w-full text-sm">
-            From must be on or before Through.
-          </p>
-        )}
-        {children}
       </div>
     </>
   );

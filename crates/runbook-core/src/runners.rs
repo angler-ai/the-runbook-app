@@ -489,6 +489,7 @@ pub fn no_install() -> RunnerStatusView {
         groups: vec![],
         runners: vec![],
         queued_steps: None,
+        warnings: vec![],
         last_heartbeat_at: None,
     }
 }

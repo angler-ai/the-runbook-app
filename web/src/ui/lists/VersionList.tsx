@@ -173,7 +173,7 @@ export function VersionList({
 
                   {/* Actions (e.g. Compare with previous) */}
                   <td role="cell" data-label="Actions" className="py-3 px-4 text-right">
-                    <div className="inline-grid grid-cols-[8.5rem_6.5rem] items-center justify-items-end gap-2">
+                    <div className="flex md:inline-grid md:grid-cols-[8.5rem_6.5rem] items-center justify-items-end gap-2">
                       {onRestore && version.runbook_version != null && !isLatest && (
                         <Button
                           variant="secondary"

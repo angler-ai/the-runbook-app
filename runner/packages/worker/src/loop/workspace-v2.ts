@@ -250,7 +250,7 @@ export function workspaceToolsV2(clients: ReturnType<typeof workerClients>, ctx:
     catch { return { error: 'Sandbox output exceeded the structured response limit.' }; }
   };
   const tools: AgentTool[] = [{
-    name: 'bash', description: 'Run a fresh Bash command with the current working directory and exports. Defaults to a 120-second timeout.',
+    name: 'bash', description: 'Run a fresh Bash command with the current working directory and exports. Defaults to a 120-second timeout. If the network proxy answers 403, curl -v shows which Runbook setting blocks the host. Report it.',
     schema: schema({ command: string, timeout_s: { ...integer, maximum: 300 } }, ['command']),
     timeoutMs: (args) => 5500 + Math.min(300, typeof args.timeout_s === 'number' ? args.timeout_s : 120) * 1000,
     async call(args, signal) {

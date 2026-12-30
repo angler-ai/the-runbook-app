@@ -26,8 +26,8 @@ export function TasksPage() {
   return (
     <>
       <PageHeader title="My tasks" />
-      <WaitingReviews />
-      <WaitingReviews mine />
+      <WaitingReviews className="mb-5" />
+      <WaitingReviews mine className="mb-5" />
       <RunnerNotices />
       {inbox.isLoading ? (
         <div aria-busy="true" className="grid gap-2">

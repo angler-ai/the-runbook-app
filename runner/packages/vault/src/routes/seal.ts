@@ -108,6 +108,7 @@ export async function handleSeal(
       if (isCredentialPlaceholder(plaintext.toString('utf8'))) {
         throw new VaultError(400, 'seal.placeholder', 'a sandbox placeholder cannot be used as a credential');
       }
+      typeImpl(credential.type).releaseFields?.(plaintext.toString('utf8'));
       await client.query('DELETE FROM seal_replay WHERE seen_at < $1', [new Date(now.getTime() - REPLAY_WINDOW_MS)]);
       const fresh = await client.query(
         'INSERT INTO seal_replay (digest, seen_at) VALUES ($1, $2) ON CONFLICT (digest) DO NOTHING',

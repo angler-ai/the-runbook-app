@@ -279,7 +279,7 @@ describe('FilterBar', () => {
     const { container } = render(<FilterBarTestHarness />);
 
     // Also used by the runbook tab and gallery outside the Runs toolbar.
-    expect(container.querySelector('[data-slot="filter-bar"]')).toHaveClass('flex', 'flex-wrap');
+    expect(container.querySelector('[data-slot="filter-bar"]')).toHaveClass('grid');
 
     // Toggle status 'succeeded'
     const succeededBtn = screen.getByRole('checkbox', { name: 'succeeded' });

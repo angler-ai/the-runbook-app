@@ -126,7 +126,11 @@ pub struct RunnerAgents {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlackAppIssue {
+    /// No app has this slug.
     Unavailable,
+    /// The app exists but does not serve this project. Shown only to people
+    /// who can list the organization's apps.
+    ProjectNotAllowed,
     Disabled,
     FollowUpsOff,
 }

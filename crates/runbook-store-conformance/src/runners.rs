@@ -6,6 +6,7 @@ use runbook_core::{
 };
 use runbook_model::{
     RunnerHeartbeatEntry, RunnerHeartbeatRequest, RunnerInstallStatus, RunnerKind,
+    STANDARD_ISOLATION_WARNING, SandboxIsolation,
 };
 
 /// The org admin recorded as changing a group's projects.
@@ -216,6 +217,7 @@ pub async fn registration_and_rejoin(
                     capacity: 2,
                     decision_contract: None,
                     version: None,
+                    sandbox_isolation: Some(SandboxIsolation::Standard),
                 }],
             },
             heartbeat_at,
@@ -230,6 +232,11 @@ pub async fn registration_and_rejoin(
     assert_eq!(online.runners[0].running, 1);
     assert_eq!(online.runners[0].capacity, 2);
     assert_eq!(online.runners[0].decision_contract, None);
+    assert_eq!(
+        online.runners[0].sandbox_isolation,
+        Some(SandboxIsolation::Standard)
+    );
+    assert_eq!(online.warnings, [STANDARD_ISOLATION_WARNING]);
     // A heartbeat without a version (an older runner) keeps the version recorded at registration and join.
     assert_eq!(online.version.as_deref(), Some("1.0.0"));
     assert_eq!(online.runners[0].version, "1.0.0");
@@ -251,6 +258,7 @@ pub async fn registration_and_rejoin(
                     capacity: 2,
                     decision_contract: Some(runbook_model::RUNNER_DECISION_CONTRACT),
                     version: Some("1.1.0".into()),
+                    sandbox_isolation: Some(SandboxIsolation::Gvisor),
                 }],
             },
             heartbeat_at,
@@ -260,6 +268,11 @@ pub async fn registration_and_rejoin(
     let upgraded = store.status(org, heartbeat_at + 1).await.unwrap();
     assert_eq!(upgraded.version.as_deref(), Some("1.1.0"));
     assert_eq!(upgraded.runners[0].version, "1.1.0");
+    assert_eq!(
+        upgraded.runners[0].sandbox_isolation,
+        Some(SandboxIsolation::Gvisor)
+    );
+    assert!(upgraded.warnings.is_empty());
     assert_eq!(
         upgraded.runners[0].decision_contract,
         Some(runbook_model::RUNNER_DECISION_CONTRACT)

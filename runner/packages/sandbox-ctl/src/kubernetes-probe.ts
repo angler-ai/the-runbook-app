@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { ExecRequest, ExecResponse } from '@runbook/runner-shared/contracts/internal';
 import { HttpError } from '@runbook/runner-shared/http';
 import { NODE } from './template.ts';
@@ -57,14 +58,24 @@ function through(host, port, auth) {
 })().catch(() => { process.exitCode = 1; });
 `];
 
+// A network plugin can take a few seconds to let a new pod reach the gateway.
+const ATTEMPTS = 3;
+const RETRY_MS = 500;
+
+/** Passes only on a complete clean run. A reached target fails at once, on any attempt. */
 export async function enforceKubernetesProbe(exec: (request: ExecRequest) => Promise<ExecResponse>,
-  alert: () => Promise<void>) {
-  const run = (argv: string[]) => exec({ argv, cwd: '/workspace', timeout_s: 6 })
-    .then(({ exit_code }) => exit_code, () => 1);
-  const connectivity = await run(CONNECTIVITY);
-  if (connectivity === 20) {
-    await alert().catch(() => undefined);
-    throw new HttpError(503, 'sandbox.probe_succeeded', 'sandbox isolation probe reached a prohibited destination');
+  alert: () => Promise<void>, signal?: AbortSignal) {
+  for (let attempt = 1; ; attempt++) {
+    const exit = await exec({ argv: CONNECTIVITY, cwd: '/workspace', timeout_s: 6 })
+      .then(({ exit_code }) => exit_code, () => 1);
+    if (exit === 0) return;
+    if (exit === 20) {
+      await alert().catch(() => undefined);
+      throw new HttpError(503, 'sandbox.probe_succeeded', 'sandbox isolation probe reached a prohibited destination');
+    }
+    if (attempt === ATTEMPTS || signal?.aborted) {
+      throw new HttpError(503, 'sandbox.probe_failed', 'sandbox isolation probe did not complete');
+    }
+    await sleep(RETRY_MS, undefined, { signal });
   }
-  if (connectivity !== 0) throw new HttpError(503, 'sandbox.probe_failed', 'sandbox isolation probe did not complete');
 }

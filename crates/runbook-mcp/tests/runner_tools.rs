@@ -61,6 +61,13 @@ fn mcp_credential_tool_never_accepts_value() {
     let result = result.to_string();
     assert!(result.contains("https://runbook.example/settings/organization"));
     assert!(result.contains("runbook runner credential set cred-1 token --install ri_1"));
+    let aws = json!({"install_id":"ri_1","name":"AWS","type":"aws-keys","config":{"regions":["us-east-1"],"services":["logs"]}});
+    let result = call_tool(&mut runner, "create_runner_credential", &aws).to_string();
+    assert!(result.contains("runbook runner credential set cred-1 keys --install ri_1"));
+    assert_eq!(
+        runner.calls[1].body.as_ref().unwrap()["config"],
+        aws["config"]
+    );
 }
 
 #[test]

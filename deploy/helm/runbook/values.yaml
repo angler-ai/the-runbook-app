@@ -63,7 +63,15 @@ runner:
   drainGraceSeconds: 60
   vault: {}
   sandbox:
+    # gvisor: every sandbox runs under gVisor and work is refused without it.
+    # standard: sandboxes are ordinary containers that share the node's kernel.
+    # Code written by a model runs in them, so use separate nodes. See
+    # "Clusters without gVisor" in the README before choosing standard.
+    isolation: gvisor
+    # The gVisor RuntimeClass. Not used with standard isolation.
     runtimeClass: gvisor
+    # nodeSelector and tolerations: with gvisor, repeat what the RuntimeClass
+    # adds. With standard, the runner puts them on every sandbox.
     approvedImages: []
     maxPods: 8
     # Billed idle pods, each reserving one small sandbox.

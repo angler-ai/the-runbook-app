@@ -389,6 +389,59 @@ it.skipIf(!hasTestDatabase)('advances live installation images once and repairs 
   }
 });
 
+it.skipIf(!hasTestDatabase).each(['kubernetes', 'docker'])('keeps agents from the previous release working after an upgrade on %s', async (backend) => {
+  const db = await createTestDatabase();
+  try {
+    const pool = db.pool('api');
+    const resolver = publicResources(pool, {} as Parameters<typeof publicResources>[1], async () => {});
+    const call = async (method: string, path: string, body?: unknown) =>
+      (await resolver({ method, target: `/runner/v1${path}`, claims, body })).body as Record<string, unknown>;
+    const digest = (value: string) => `${backend === 'kubernetes' ? 'registry.example/runbook-sandbox@' : ''}sha256:${value.repeat(64)}`;
+    const [previous, current] = [digest('a'), digest('b')];
+    const custom = `registry.example/build@sha256:${'c'.repeat(64)}`;
+    // Each release approves its own sandbox image and the operator's custom ones.
+    const release = async (image: string, approved = [image, custom]) => {
+      vi.stubEnv('RUNNER_SANDBOX_BACKEND', backend);
+      vi.stubEnv('RUNNER_SANDBOX_IMAGE', image);
+      vi.stubEnv('RUNNER_SANDBOX_APPROVED_IMAGES', approved.join(','));
+      await seedEnvironment(pool, 'org', image);
+    };
+    await release(previous);
+    await db.admin().query(`INSERT INTO groups(group_id,name,projects) VALUES ('g','Group','["p"]');
+      INSERT INTO environment_registries VALUES ('org','["registry.example"]')`);
+    const build = await call('POST', '/environments', { name: 'Build', setup: 'true', env: { REGION: 'us' } });
+    const pinned = await call('POST', '/environments', { name: 'Custom', image: custom });
+    const publish = async (name: string, environment_id?: unknown) => {
+      const saved = await call('POST', '/projects/p/agents', { name, group_id: 'g', status: 'active', ...(environment_id ? { environment_id } : {}) });
+      return { agent_version: saved.version_id, agent_id: saved.id, project_id: 'p', group_id: 'g', connections: [] };
+    };
+    const agents = { default: await publish('default'), build: await publish('build', build.id), custom: await publish('custom', pinned.id) };
+    // An agent older than Environments has no pinned version at all.
+    const legacy = await publish('legacy');
+    await db.admin().query(`UPDATE agent_versions SET config = config - 'environment_id' - 'environment_version_id' WHERE id = $1`, [legacy.agent_version]);
+    const sandbox = async (grant: object) => {
+      const verifier = { verifyCapability: async () => grant } as unknown as Parameters<typeof gatewayResources>[1];
+      const route = gatewayResources(pool, verifier, 'org').find(({ path }) => path === '/internal/environment/sandbox')!;
+      return (await route.handle({ caller: 'sandbox-ctl', body: { capability: 'test' }, params: {} })).body;
+    };
+    for (const grant of [agents.default, agents.build, legacy]) expect(await sandbox(grant)).toMatchObject({ image: previous, custom: false });
+
+    await release(current);
+    for (const grant of [agents.default, agents.build, legacy]) expect(await sandbox(grant)).toMatchObject({ image: current, custom: false });
+    // Only the image follows the release. The rest of the pinned version stays, and so does a custom image.
+    await call('PATCH', `/environments/${build.id}`, { env: { REGION: 'eu' } });
+    expect(await sandbox(agents.build)).toMatchObject({ image: current, setup: 'true', env: { REGION: 'us' } });
+    expect(await sandbox(agents.custom)).toMatchObject({ image: custom, custom: true });
+    if (backend === 'kubernetes') {
+      await release(current, [current]);
+      await expect(sandbox(agents.custom)).rejects.toMatchObject({ code: 'sandbox.image_not_approved' });
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    await db.drop();
+  }
+});
+
 it.skipIf(!hasTestDatabase)('does not alternate registry and local Docker digests on a pinned restart', async () => {
   const db = await createTestDatabase();
   try {

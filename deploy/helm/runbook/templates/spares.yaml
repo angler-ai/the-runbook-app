@@ -46,7 +46,20 @@ spec:
       enableServiceLinks: false
       terminationGracePeriodSeconds: 0
       priorityClassName: {{ $class }}
+      {{- if eq (include "runbook.sandboxIsolation" .) "gvisor" }}
       runtimeClassName: {{ .Values.runner.sandbox.runtimeClass | quote }}
+      {{- else }}
+      {{- with .Values.runner.sandbox.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.runner.sandbox.tolerations }}
+      tolerations:
+        {{- range . }}
+        - {key: {{ .key | quote }}, operator: Equal, value: {{ .value | quote }}, effect: NoSchedule}
+        {{- end }}
+      {{- end }}
+      {{- end }}
       securityContext:
         {{- include "runbook.podSecurity" . | nindent 8 }}
       containers:

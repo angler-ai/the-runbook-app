@@ -4,6 +4,7 @@ import {
   isVisibleAsciiToken,
   secretManagerReference,
 } from '../../../../runner/packages/shared/src/credential-source';
+import { isAwsRegion, MAX_AWS_REGIONS } from '../../../../runner/packages/shared/src/aws-services';
 import {
   OAUTH_EXTRA_PARAMETERS,
   hasOAuthControlCharacters,
@@ -94,6 +95,12 @@ export function formDestination(
       if (baseline?.[field.name] !== undefined) config[field.name] = baseline[field.name];
       continue;
     }
+    if (manifest.type === 'aws-keys' && field.name === 'services') {
+      config.services = fields.getAll('services').map(String);
+      if (!(config.services as string[]).length)
+        throw new FieldError(field.name, 'Choose at least one AWS service.');
+      continue;
+    }
     const value = readText(fields, field.name);
     if (!value) {
       if (field.required && config[field.name] == null)
@@ -145,6 +152,11 @@ export function formDestination(
       throw new FieldError(
         field.name,
         'Scopes must use at most 128 space-separated scope names without quotes or backslashes.',
+      );
+    if (field.name === 'regions' && (!values.every(isAwsRegion) || values.length > MAX_AWS_REGIONS))
+      throw new FieldError(
+        field.name,
+        `Regions must be up to ${MAX_AWS_REGIONS} standard AWS region names, e.g. us-east-1.`,
       );
     config[field.name] = field.kind.endsWith('-list') ? values : value;
   }

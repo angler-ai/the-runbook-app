@@ -168,6 +168,20 @@ export async function environmentPin(db: Db, org: string, id?: string | null, ve
   return row;
 }
 
+/**
+ * The image a step starts. A custom image stays exactly as pinned. Without one
+ * the sandbox belongs to the installation, so an agent published on an earlier
+ * release follows the image this release ships and approves.
+ */
+export async function sandboxImage(db: Db, org: string, pin: { config: EnvironmentConfig; image_digest: string | null }) {
+  if (pin.config.image !== null) return pin.image_digest;
+  const installed = installationImage();
+  if (installed) return installed;
+  const { rows: [row] } = await db.query<{ image_digest: string }>(
+    'SELECT image_digest FROM environment_installation_images WHERE org_id = $1', [org]);
+  return row?.image_digest ?? pin.image_digest;
+}
+
 async function audit(client: pg.PoolClient, actor: object, action: string, id: string, detail = {}) {
   await client.query(
     'INSERT INTO audit_log(id,actor,action,resource_type,resource_id,detail) VALUES ($1,$2,$3,$4,$5,$6)',

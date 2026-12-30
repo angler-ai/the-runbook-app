@@ -6,7 +6,6 @@ import { Link } from '@tanstack/react-router';
 import {
   ArrowRight,
   Bot,
-  Check,
   CheckCircle2,
   CircleCheck,
   CircleDashed,
@@ -20,8 +19,7 @@ import {
   XCircle,
   type LucideIcon,
 } from 'lucide-react';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { toast } from 'sonner';
+import { useMemo, useState, type ReactNode } from 'react';
 import { ApiError } from '../../api/client';
 import { useMe, useRunbooks } from '../../api/hooks';
 import { RunMarkdown } from '../../ui/execution/RunMarkdown';
@@ -47,6 +45,7 @@ import {
   runHealth,
   type RunbookRow,
 } from '../runbooks/catalog';
+import { AgentSetupDialog } from '../runbooks/AgentSetup';
 import { StartRunDialog } from '../start/StartRunDialog';
 import {
   HOME_LIST_LIMIT,
@@ -77,9 +76,6 @@ import {
   type RunEntry,
 } from './model';
 
-/** The one command that gives an agent The Runbook's skill. */
-export const AGENT_SKILL_COMMAND = 'runbook skill install --agent claude --therunbook';
-
 export function HomePage({ projectRef, now: nowProp }: { projectRef: string; now?: number }) {
   const { resolveProject } = useOrgContext();
   const project = resolveProject(projectRef);
@@ -91,6 +87,7 @@ export function HomePage({ projectRef, now: nowProp }: { projectRef: string; now
   const runbooks = useRunbooks(project?.id);
   const [startOpen, setStartOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [agentOpen, setAgentOpen] = useState(false);
 
   if (!project) {
     return <ProjectSkeleton />;
@@ -111,6 +108,7 @@ export function HomePage({ projectRef, now: nowProp }: { projectRef: string; now
         canStart={rows.length > 0}
         onStart={() => setStartOpen(true)}
         onCreate={() => setCreateOpen(true)}
+        onAgent={() => setAgentOpen(true)}
       />
       <HomeQuestion />
       <WaitingReviews project={project.id} />{' '}
@@ -119,6 +117,7 @@ export function HomePage({ projectRef, now: nowProp }: { projectRef: string; now
           projectRef={project.slug}
           canWrite={canWrite}
           onCreate={() => setCreateOpen(true)}
+          onAgent={() => setAgentOpen(true)}
         />
       ) : (
         <>
@@ -145,6 +144,7 @@ export function HomePage({ projectRef, now: nowProp }: { projectRef: string; now
           projectRef={project.slug}
         />
       ) : null}
+      <AgentSetupDialog open={agentOpen} onOpenChange={setAgentOpen} project={project.slug} />
       <StartRunDialog
         open={startOpen}
         onOpenChange={setStartOpen}
@@ -158,54 +158,6 @@ export function HomePage({ projectRef, now: nowProp }: { projectRef: string; now
 
 // ---- Greeting strip
 
-/** Copies `text`; says "Copied" on the button and to screen readers for 2 s. */
-function CopyCommandButton({
-  text,
-  what,
-  children,
-  size,
-}: {
-  text: string;
-  what: string;
-  children: ReactNode;
-  size?: 'sm';
-}) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(timer);
-  }, [copied]);
-  function copy() {
-    const write = navigator.clipboard?.writeText(text);
-    if (!write) {
-      toast.error('Could not copy; select the command instead.');
-      return;
-    }
-    void write.then(
-      () => setCopied(true),
-      () => toast.error('Could not copy; select the command instead.'),
-    );
-  }
-  return (
-    <>
-      <Button variant="secondary" size={size} onClick={copy} title={text}>
-        {copied ? (
-          <>
-            <Check aria-hidden="true" />
-            Copied
-          </>
-        ) : (
-          children
-        )}
-      </Button>
-      <span role="status" className="sr-only">
-        {copied ? `${what} copied: ${text}` : ''}
-      </span>
-    </>
-  );
-}
-
 /** The greeting, the page's actions and the summary asked for there. */
 function GreetingStrip({
   name,
@@ -215,6 +167,7 @@ function GreetingStrip({
   canStart,
   onStart,
   onCreate,
+  onAgent,
 }: {
   name: string;
   project: { id: string; title: string };
@@ -223,6 +176,7 @@ function GreetingStrip({
   canStart: boolean;
   onStart(): void;
   onCreate(): void;
+  onAgent(): void;
 }) {
   const date = new Date(now).toLocaleDateString([], {
     weekday: 'long',
@@ -239,7 +193,7 @@ function GreetingStrip({
       <section
         aria-labelledby="home-greeting"
         data-slot="home-greeting"
-        className="mb-1 flex min-w-0 flex-col gap-3 md:flex-row md:items-center md:justify-between"
+        className="mb-1 flex min-w-0 flex-wrap items-center justify-between gap-3"
       >
         <div className="min-w-0">
           <h1 id="home-greeting" className="text-xl font-semibold tracking-[-0.02em] text-fg">
@@ -258,10 +212,10 @@ function GreetingStrip({
               New runbook
             </Button>
           ) : null}
-          <CopyCommandButton text={AGENT_SKILL_COMMAND} what="Agent setup command">
+          <Button variant="secondary" aria-haspopup="dialog" onClick={onAgent}>
             <Bot aria-hidden="true" />
             Create with your agent
-          </CopyCommandButton>
+          </Button>
           <Button onClick={onStart} disabled={!canStart}>
             <Play aria-hidden="true" />
             Start a run
@@ -1004,10 +958,12 @@ function GettingStarted({
   projectRef,
   canWrite,
   onCreate,
+  onAgent,
 }: {
   projectRef: string;
   canWrite: boolean;
   onCreate(): void;
+  onAgent(): void;
 }) {
   const steps: { title: string; body: ReactNode; action?: ReactNode }[] = [
     {
@@ -1029,16 +985,11 @@ function GettingStarted({
     },
     {
       title: 'Connect an agent',
-      body: (
-        <>
-          Give your agent the skill with <Code>{AGENT_SKILL_COMMAND}</Code>, or connect its MCP
-          client with <Code>runbook mcp serve</Code>.
-        </>
-      ),
+      body: 'Connect Claude, Codex, Cursor or another agent over MCP and give it the skill.',
       action: (
-        <CopyCommandButton size="sm" text={AGENT_SKILL_COMMAND} what="Agent setup command">
-          Copy command
-        </CopyCommandButton>
+        <Button size="sm" variant="secondary" aria-haspopup="dialog" onClick={onAgent}>
+          Connect an agent
+        </Button>
       ),
     },
     {
@@ -1105,13 +1056,5 @@ function GettingStarted({
         </ol>
       </Card>
     </section>
-  );
-}
-
-function Code({ children }: { children: ReactNode }) {
-  return (
-    <code className="rounded border border-border bg-surface-raised px-1 py-0.5 font-mono text-[11px] text-fg">
-      {children}
-    </code>
   );
 }

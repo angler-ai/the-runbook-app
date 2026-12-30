@@ -97,6 +97,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0092_assistant.sql"),
     include_str!("../migrations/0093_silent_slack.sql"),
     include_str!("../migrations/0094_summary.sql"),
+    include_str!("../migrations/0095_runner_sandbox_isolation.sql"),
 ];
 /// UPD1: the schema this code migrates to (its last migration's number).
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

@@ -1,0 +1,617 @@
+{
+ "source": "botocore 1.45.10 (Apache-2.0, Copyright Amazon.com, Inc.), by runner/scripts/aws-fixtures.py",
+ "services": {
+  "logs": {
+   "target": "Logs_20140328",
+   "json": "1.1",
+   "signing": "logs",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "logs.us-east-1.amazonaws.com",
+    "eu-west-1": "logs.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "cloudwatch": {
+   "target": "GraniteServiceVersion20100801",
+   "json": "1.0",
+   "signing": "monitoring",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "monitoring.us-east-1.amazonaws.com",
+    "eu-west-1": "monitoring.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "ecs": {
+   "target": "AmazonEC2ContainerServiceV20141113",
+   "json": "1.1",
+   "signing": "ecs",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "ecs.us-east-1.amazonaws.com",
+    "eu-west-1": "ecs.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "ec2": {
+   "target": null,
+   "json": null,
+   "signing": "ec2",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "ec2.us-east-1.amazonaws.com",
+    "eu-west-1": "ec2.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "rds": {
+   "target": null,
+   "json": null,
+   "signing": "rds",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "rds.us-east-1.amazonaws.com",
+    "eu-west-1": "rds.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "lambda": {
+   "target": null,
+   "json": null,
+   "signing": "lambda",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "lambda.us-east-1.amazonaws.com",
+    "eu-west-1": "lambda.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "elasticloadbalancing": {
+   "target": null,
+   "json": null,
+   "signing": "elasticloadbalancing",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "elasticloadbalancing.us-east-1.amazonaws.com",
+    "eu-west-1": "elasticloadbalancing.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "sqs": {
+   "target": "AmazonSQS",
+   "json": "1.0",
+   "signing": "sqs",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "sqs.us-east-1.amazonaws.com",
+    "eu-west-1": "sqs.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "sns": {
+   "target": null,
+   "json": null,
+   "signing": "sns",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "sns.us-east-1.amazonaws.com",
+    "eu-west-1": "sns.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "tagging": {
+   "target": "ResourceGroupsTaggingAPI_20170126",
+   "json": "1.1",
+   "signing": "tagging",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "tagging.us-east-1.amazonaws.com",
+    "eu-west-1": "tagging.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "acm": {
+   "target": "CertificateManager",
+   "json": "1.1",
+   "signing": "acm",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "acm.us-east-1.amazonaws.com",
+    "eu-west-1": "acm.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "application-autoscaling": {
+   "target": "AnyScaleFrontendService",
+   "json": "1.1",
+   "signing": "application-autoscaling",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "application-autoscaling.us-east-1.amazonaws.com",
+    "eu-west-1": "application-autoscaling.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "autoscaling": {
+   "target": null,
+   "json": null,
+   "signing": "autoscaling",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "autoscaling.us-east-1.amazonaws.com",
+    "eu-west-1": "autoscaling.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "batch": {
+   "target": null,
+   "json": "1.1",
+   "signing": "batch",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "batch.us-east-1.amazonaws.com",
+    "eu-west-1": "batch.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": [
+    "/v1/describecomputeenvironments",
+    "/v1/describeconsumableresource",
+    "/v1/describejobdefinitions",
+    "/v1/describejobqueues",
+    "/v1/describejobs",
+    "/v1/describequotashare",
+    "/v1/describeschedulingpolicies",
+    "/v1/describeserviceenvironments",
+    "/v1/describeservicejob",
+    "/v1/getjobqueuesnapshot",
+    "/v1/listconsumableresources",
+    "/v1/listjobs",
+    "/v1/listjobsbyconsumableresource",
+    "/v1/listquotashares",
+    "/v1/listschedulingpolicies",
+    "/v1/listservicejobs"
+   ]
+  },
+  "ce": {
+   "target": "AWSInsightsIndexService",
+   "json": "1.1",
+   "signing": "ce",
+   "global_region": "us-east-1",
+   "hosts": {
+    "us-east-1": "ce.us-east-1.amazonaws.com",
+    "eu-west-1": "ce.us-east-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "cloudformation": {
+   "target": null,
+   "json": null,
+   "signing": "cloudformation",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "cloudformation.us-east-1.amazonaws.com",
+    "eu-west-1": "cloudformation.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "cloudfront": {
+   "target": null,
+   "json": null,
+   "signing": "cloudfront",
+   "global_region": "us-east-1",
+   "hosts": {
+    "us-east-1": "cloudfront.amazonaws.com",
+    "eu-west-1": "cloudfront.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": [
+    "/2020-05-31/connection-functions",
+    "/2020-05-31/connection-groups",
+    "/2020-05-31/distribution-tenants",
+    "/2020-05-31/distribution-tenants-by-customization",
+    "/2020-05-31/distributionsByRealtimeLogConfig",
+    "/2020-05-31/domain-conflicts",
+    "/2020-05-31/get-realtime-log-config",
+    "/2020-05-31/get-resource-policy",
+    "/2020-05-31/trust-stores"
+   ]
+  },
+  "cloudtrail": {
+   "target": "com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101",
+   "json": "1.1",
+   "signing": "cloudtrail",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "cloudtrail.us-east-1.amazonaws.com",
+    "eu-west-1": "cloudtrail.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "codebuild": {
+   "target": "CodeBuild_20161006",
+   "json": "1.1",
+   "signing": "codebuild",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "codebuild.us-east-1.amazonaws.com",
+    "eu-west-1": "codebuild.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "codedeploy": {
+   "target": "CodeDeploy_20141006",
+   "json": "1.1",
+   "signing": "codedeploy",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "codedeploy.us-east-1.amazonaws.com",
+    "eu-west-1": "codedeploy.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "codepipeline": {
+   "target": "CodePipeline_20150709",
+   "json": "1.1",
+   "signing": "codepipeline",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "codepipeline.us-east-1.amazonaws.com",
+    "eu-west-1": "codepipeline.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [
+    "GetJobDetails",
+    "GetThirdPartyJobDetails",
+    "PollForJobs"
+   ],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "config": {
+   "target": "StarlingDoveService",
+   "json": "1.1",
+   "signing": "config",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "config.us-east-1.amazonaws.com",
+    "eu-west-1": "config.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "dynamodb": {
+   "target": "DynamoDB_20120810",
+   "json": "1.0",
+   "signing": "dynamodb",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "dynamodb.us-east-1.amazonaws.com",
+    "eu-west-1": "dynamodb.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "ecr": {
+   "target": "AmazonEC2ContainerRegistry_V20150921",
+   "json": "1.1",
+   "signing": "ecr",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "api.ecr.us-east-1.amazonaws.com",
+    "eu-west-1": "api.ecr.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "eks": {
+   "target": null,
+   "json": "1.1",
+   "signing": "eks",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "eks.us-east-1.amazonaws.com",
+    "eu-west-1": "eks.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "elasticache": {
+   "target": null,
+   "json": null,
+   "signing": "elasticache",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "elasticache.us-east-1.amazonaws.com",
+    "eu-west-1": "elasticache.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "elasticfilesystem": {
+   "target": null,
+   "json": null,
+   "signing": "elasticfilesystem",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "elasticfilesystem.us-east-1.amazonaws.com",
+    "eu-west-1": "elasticfilesystem.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "es": {
+   "target": null,
+   "json": null,
+   "signing": "es",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "es.us-east-1.amazonaws.com",
+    "eu-west-1": "es.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": [
+    "/2015-01-01/es/ccs/inboundConnection/search",
+    "/2015-01-01/es/ccs/outboundConnection/search",
+    "/2015-01-01/es/domain-info",
+    "/2015-01-01/es/vpcEndpoints/describe",
+    "/2015-01-01/packages/describe",
+    "/2021-01-01/opensearch/cc/inboundConnection/search",
+    "/2021-01-01/opensearch/cc/outboundConnection/search",
+    "/2021-01-01/opensearch/domain-info",
+    "/2021-01-01/opensearch/insight-details",
+    "/2021-01-01/opensearch/insights",
+    "/2021-01-01/opensearch/vpcEndpoints/describe",
+    "/2021-01-01/packages/describe"
+   ]
+  },
+  "events": {
+   "target": "AWSEvents",
+   "json": "1.1",
+   "signing": "events",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "events.us-east-1.amazonaws.com",
+    "eu-west-1": "events.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "iam": {
+   "target": null,
+   "json": null,
+   "signing": "iam",
+   "global_region": "us-east-1",
+   "hosts": {
+    "us-east-1": "iam.amazonaws.com",
+    "eu-west-1": "iam.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "kms": {
+   "target": "TrentService",
+   "json": "1.1",
+   "signing": "kms",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "kms.us-east-1.amazonaws.com",
+    "eu-west-1": "kms.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "organizations": {
+   "target": "AWSOrganizationsV20161128",
+   "json": "1.1",
+   "signing": "organizations",
+   "global_region": "us-east-1",
+   "hosts": {
+    "us-east-1": "organizations.us-east-1.amazonaws.com",
+    "eu-west-1": "organizations.us-east-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "redshift": {
+   "target": null,
+   "json": null,
+   "signing": "redshift",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "redshift.us-east-1.amazonaws.com",
+    "eu-west-1": "redshift.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "route53": {
+   "target": null,
+   "json": null,
+   "signing": "route53",
+   "global_region": "us-east-1",
+   "hosts": {
+    "us-east-1": "route53.amazonaws.com",
+    "eu-west-1": "route53.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [
+    "TestDNSAnswer"
+   ],
+   "post_reads": []
+  },
+  "secretsmanager": {
+   "target": "secretsmanager",
+   "json": "1.1",
+   "signing": "secretsmanager",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "secretsmanager.us-east-1.amazonaws.com",
+    "eu-west-1": "secretsmanager.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "servicequotas": {
+   "target": "ServiceQuotasV20190624",
+   "json": "1.1",
+   "signing": "servicequotas",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "servicequotas.us-east-1.amazonaws.com",
+    "eu-west-1": "servicequotas.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "ssm": {
+   "target": "AmazonSSM",
+   "json": "1.1",
+   "signing": "ssm",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "ssm.us-east-1.amazonaws.com",
+    "eu-west-1": "ssm.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [
+    "GetAccessToken"
+   ],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "states": {
+   "target": "AWSStepFunctions",
+   "json": "1.0",
+   "signing": "states",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "states.us-east-1.amazonaws.com",
+    "eu-west-1": "states.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "sts": {
+   "target": null,
+   "json": null,
+   "signing": "sts",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "sts.us-east-1.amazonaws.com",
+    "eu-west-1": "sts.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [
+    "AssumeRole",
+    "AssumeRoleWithSAML",
+    "AssumeRoleWithWebIdentity",
+    "AssumeRoot",
+    "GetDelegatedAccessToken",
+    "GetFederationToken",
+    "GetScopedCredentials",
+    "GetSessionToken"
+   ],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "wafv2": {
+   "target": "AWSWAF_20190729",
+   "json": "1.1",
+   "signing": "wafv2",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "wafv2.us-east-1.amazonaws.com",
+    "eu-west-1": "wafv2.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": []
+  },
+  "xray": {
+   "target": null,
+   "json": null,
+   "signing": "xray",
+   "global_region": null,
+   "hosts": {
+    "us-east-1": "xray.us-east-1.amazonaws.com",
+    "eu-west-1": "xray.eu-west-1.amazonaws.com"
+   },
+   "session_credentials": [],
+   "get_not_read": [],
+   "post_reads": [
+    "/EncryptionConfig",
+    "/GetGroup",
+    "/GetIndexingRules",
+    "/GetRetrievedTracesGraph",
+    "/GetSamplingRules",
+    "/GetTraceSegmentDestination",
+    "/Groups",
+    "/Insight",
+    "/InsightEvents",
+    "/InsightImpactGraph",
+    "/InsightSummaries",
+    "/ListResourcePolicies",
+    "/ListRetrievedTraces",
+    "/ListTagsForResource",
+    "/SamplingStatisticSummaries",
+    "/SamplingTargets",
+    "/ServiceGraph",
+    "/TimeSeriesServiceStatistics",
+    "/TraceGraph",
+    "/TraceSummaries",
+    "/Traces"
+   ]
+  }
+ }
+}

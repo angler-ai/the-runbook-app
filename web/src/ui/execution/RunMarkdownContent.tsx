@@ -1,6 +1,8 @@
 import Markdown, { type Components } from 'react-markdown';
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
+import { safeUrl } from '../../lib/appUrl';
+import { AppLink } from '../AppLink';
 
 // Match Slack's distinctive forms only. Ordinary inline *emphasis* keeps its meaning.
 function normalizeSlack(text: string): string {
@@ -50,7 +52,10 @@ function safeLink(url: string): string {
 
 const components: Components = {
   a: ({ children, href }) =>
-    href ? (
+    // A link to a page of this app opens in place, without a page load.
+    href && safeUrl(href) === href ? (
+      <AppLink href={href}>{children}</AppLink>
+    ) : href ? (
       <a href={href} target="_blank" rel="noopener noreferrer nofollow">
         {children}
       </a>

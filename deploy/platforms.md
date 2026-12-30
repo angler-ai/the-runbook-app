@@ -182,7 +182,7 @@ PROJECT=my-project
 REGION=us-central1
 APP_HOST=runbooks.example.com                 # RUNBOOK_ORIGIN's host
 FILES_HOST=files.example-usercontent.com      # the user-content host
-VERSION=0.8.1
+VERSION=0.8.2
 IMAGE=$REGION-docker.pkg.dev/$PROJECT/runbook/runbook:$VERSION
 SA=runbook-run@$PROJECT.iam.gserviceaccount.com
 INSTANCE=$PROJECT:$REGION:runbook-db
@@ -312,7 +312,7 @@ kill_signal = "SIGTERM"   # Fly's default SIGINT works too
 kill_timeout = 10
 
 [build]
-  image = "registry.example.com/runbook:0.8.1"
+  image = "registry.example.com/runbook:0.8.2"
 
 [env]
   RUNBOOK_ORIGIN = "https://runbooks.example.com"
@@ -373,7 +373,16 @@ Use the [Kubernetes chart](helm/runbook/README.md) for external PostgreSQL,
 versioned core migrations, Secret references and optional Ingress or
 Gateway API. The chart also renders an already enrolled runner with
 gVisor and scoped network policies. The GKE Terraform module supplies
-Google-managed infrastructure.
+Google-managed infrastructure, and its runner always uses gVisor.
+
+### Clusters without gVisor
+
+If your nodes can't run gVisor, set `runner.sandbox.isolation: standard`. Agents
+run code written by a model, and without gVisor that code shares the node's
+kernel, so a kernel bug could expose everything on the node. Run sandboxes on
+separate nodes. The cluster still needs a network plugin (CNI) that enforces
+NetworkPolicy; the runner refuses work if it doesn't. See
+[the chart README](helm/runbook/README.md#clusters-without-gvisor).
 
 ## Kubernetes (generic snippet)
 
@@ -389,7 +398,7 @@ spec:
       terminationGracePeriodSeconds: 20
       containers:
         - name: runbook
-          image: registry.example.com/runbook:0.8.1
+          image: registry.example.com/runbook:0.8.2
           ports: [{containerPort: 8080}]
           envFrom: [{secretRef: {name: runbook}}, {configMapRef: {name: runbook}}]
           readinessProbe: {httpGet: {path: /health/ready, port: 8080}, periodSeconds: 5}

@@ -35,7 +35,13 @@ export function PageHeader({
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 sm:items-start sm:gap-y-3">
-        <div className="min-w-0 flex-1 max-sm:contents sm:basis-48">
+        <div
+          className={cn(
+            'min-w-0 flex-1 sm:basis-48',
+            // On phones the actions sit beside a short title, but never between it and its description.
+            description ? 'max-sm:basis-full' : 'max-sm:contents',
+          )}
+        >
           {eyebrow ? (
             <p className="mb-2 max-sm:basis-full font-mono text-[10px] font-medium tracking-[0.12em] text-fg-muted uppercase">
               {eyebrow}
@@ -53,7 +59,7 @@ export function PageHeader({
             ) : null}
           </div>
           {description && (
-            <div className="mt-0.5 max-sm:order-last max-sm:basis-full max-w-2xl text-base leading-5 wrap-anywhere text-fg-muted">
+            <div className="mt-0.5 max-w-2xl text-base leading-5 wrap-anywhere text-fg-muted">
               {description}
             </div>
           )}
@@ -62,7 +68,10 @@ export function PageHeader({
         {actions && (
           <div
             data-slot="page-header-actions"
-            className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5 has-[.contents:empty]:hidden"
+            className={cn(
+              'flex min-w-0 max-w-full flex-wrap items-center gap-2.5 has-[.contents:empty]:hidden',
+              description && 'max-sm:mt-2',
+            )}
           >
             {actions}
           </div>

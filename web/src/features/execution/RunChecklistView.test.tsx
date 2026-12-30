@@ -530,6 +530,8 @@ function buildOnboardingDoc(customizer?: (sections: Section[], steps: Step[]) =>
       steps,
       inputs: { customer: 'Acme Corp', plan: 'enterprise' },
       fields: {},
+      // The server counts top-level steps: setup is one, whatever is inside it.
+      progress: { done: 2, total: 5 },
       notifications_not_delivered: [],
     },
     sections: sectionsWithDefaults,
@@ -537,15 +539,16 @@ function buildOnboardingDoc(customizer?: (sections: Section[], steps: Step[]) =>
 }
 
 describe('Checklist view (ONB-VIEW)', () => {
-  it('shows progress counts at the top, excluding skipped steps', async () => {
+  it('shows the same step count as Details, not a count of nested steps', async () => {
     const doc = buildOnboardingDoc();
     renderRun(`/x/${RUN_ID}?view=checklist`, () => doc);
 
-    // 4 of 8 done: kickoff, provision, sso, import_history = 4 succeeded out of 8 applicable leaf steps
-    expect(await screen.findByText('4 of 8 done')).toBeInTheDocument();
-    const progressbar = screen.getByRole('progressbar', { name: '4 of 8 done' });
-    expect(progressbar).toHaveAttribute('aria-valuenow', '4');
-    expect(progressbar).toHaveAttribute('aria-valuemax', '8');
+    expect(await screen.findByText('2 of 5 steps')).toBeInTheDocument();
+    const progressbar = screen.getByRole('progressbar', { name: '2 of 5 steps done' });
+    expect(progressbar).toHaveAttribute('aria-valuenow', '2');
+    expect(progressbar).toHaveAttribute('aria-valuemax', '5');
+    // Details, on the same page.
+    expect(screen.getByText('2 of 5 steps, 1 skipped')).toBeInTheDocument();
 
     // 1 skipped step (welcome)
     expect(screen.getByText('1 skipped')).toBeInTheDocument();
@@ -861,6 +864,7 @@ function pipelineDoc(status: Doc['header']['status']) {
     status: s.status,
     skip_reason: s.status === 'skipped' ? 'condition' : null,
   }));
+  doc.header.progress = { done: 2, total: 2 };
   return doc;
 }
 
@@ -876,8 +880,8 @@ it.each(['succeeded', 'running', 'failed'] as const)(
     expect(rows.queryByText('notify')).toBeNull();
     expect(rows.getAllByRole('img', { name: 'Skipped' })).toHaveLength(2);
     expect(rows.queryByText('Pending')).toBeNull();
-    expect(screen.getByText('1 of 1 done')).toBeVisible();
-    expect(screen.getByText('2 skipped')).toBeVisible();
+    expect(screen.getByText('2 of 2 steps')).toBeVisible();
+    expect(screen.getByText('1 skipped')).toBeVisible();
   },
 );
 

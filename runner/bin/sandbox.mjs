@@ -34,7 +34,7 @@ async function main() {
     HTTPS_PROXY: proxy.href, HTTP_PROXY: proxy.href, https_proxy: proxy.href, http_proxy: proxy.href,
     NO_PROXY: '', no_proxy: '', ALL_PROXY: '', all_proxy: '', HOME: '/workspace',
     SSL_CERT_FILE: ca, CURL_CA_BUNDLE: ca, REQUESTS_CA_BUNDLE: ca, NODE_EXTRA_CA_CERTS: ca,
-    GIT_SSL_CAINFO: ca, PIP_CERT: ca,
+    GIT_SSL_CAINFO: ca, PIP_CERT: ca, AWS_CA_BUNDLE: ca,
   };
   const child = spawn('/usr/bin/timeout',
     ['--kill-after=1s', '--', `${input.timeout_s}s`, ...input.argv],

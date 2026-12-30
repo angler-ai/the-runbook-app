@@ -454,7 +454,7 @@ impl<D: DirectoryOperations, C: CredentialStore, F: AuthoringFactory> AuthoringS
             };
             match store.commit_authoring(s.revision, replay, command).await {
                 Err(StoreError::InvalidBatch("slack_app.unavailable")) => {
-                    return Err(slack_unavailable(r, &store, &candidates).await);
+                    return Err(slack_unavailable(r, &store, &candidates, &record, &s, now).await);
                 }
                 Err(StoreError::InvalidBatch("slack_trigger.overlap")) => {
                     return Err(slack_overlap(r, &store, &candidates, &record, &s, now).await);
@@ -608,7 +608,11 @@ async fn slack_unavailable(
     r: &Request,
     store: &impl AuthoringStore,
     candidates: &[(RunbookId, Vec<runbook_spec::ir::SlackTrigger>)],
+    record: &CredentialRecord,
+    s: &DirectorySnapshot,
+    now: i64,
 ) -> Error {
+    let lists_apps = crate::slack_apps::may_list(record, s, now);
     let mut problem = error(r, 409, "slack_app.unavailable");
     problem.body["detail"] = json!("Slack app not found or not available to this project.");
     for trigger in candidates.iter().flat_map(|(_, triggers)| triggers) {
@@ -616,7 +620,12 @@ async fn slack_unavailable(
             continue;
         };
         let reason = match issue {
-            SlackAppIssue::Unavailable => "was not found or is not available to this project",
+            SlackAppIssue::Unavailable if lists_apps => "does not exist",
+            SlackAppIssue::ProjectNotAllowed if lists_apps => "does not allow this project",
+            // One answer for both, so it does not reveal another project's app.
+            SlackAppIssue::Unavailable | SlackAppIssue::ProjectNotAllowed => {
+                "was not found or is not available to this project"
+            }
             SlackAppIssue::Disabled => "is disabled",
             SlackAppIssue::FollowUpsOff => "has follow-ups turned off",
         };

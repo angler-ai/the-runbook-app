@@ -10,6 +10,7 @@ import { canAdministerGoogle, canRevokeUnrestricted, credentialInput, exposedCre
 import { authorize } from '../authorize.ts';
 import { createProposal } from './proposals.ts';
 import { snapshotVaultTools } from './catalog.ts';
+import { connectionWarnings } from './egress-warnings.ts';
 import type { PublicRequest } from '../server.ts';
 
 function invalid(): never {
@@ -254,7 +255,8 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
         const visible = projects.filter((project) => shared === 'all' || (Array.isArray(shared) && shared.includes(project)));
         return visible.length ? [{ ...row, sharing: { projects: visible } }] : [];
       });
-      return identifier ? { status: rows.length ? 200 : 404, body: rows[0] } : { body: { items: rows } };
+      if (!identifier) return { body: { items: rows } };
+      return rows[0] ? { status: 200, body: { ...rows[0], ...await connectionWarnings(pool, claims.org_id, identifier) } } : { status: 404, body: undefined };
     }
 
     if (identifier && (revoking || (method === 'DELETE' && !operation))) {
@@ -357,7 +359,7 @@ export function credentialResources(pool: pg.Pool, dependencies: Config, sync = 
     const row = await vault<CredentialRow>(identifier ? `/internal/credential-metadata/${identifier}` : '/internal/credential-metadata',
       undefined, assertion);
     await sync();
-    return { status: identifier ? 200 : 201, body: row };
+    return { status: identifier ? 200 : 201, body: { ...row, ...await connectionWarnings(pool, claims.org_id, row.id) } };
   };
   return Object.assign(handle, {
     async oauth(request: PublicRequest, id: string, operation: string) {

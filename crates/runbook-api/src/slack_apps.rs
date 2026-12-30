@@ -98,6 +98,31 @@ pub(crate) async fn verify(b: &impl Backends, token: &str, app_id: &str) -> Resu
     })
 }
 
+/// Whether this caller may read the names, slugs and projects of the
+/// organization's Slack apps.
+pub(crate) fn may_list(
+    caller: &runbook_core::credentials::CredentialRecord,
+    snapshot: &runbook_core::directory::DirectorySnapshot,
+    now: i64,
+) -> bool {
+    use runbook_core::{
+        credentials::{Principal, Scope, authorize_directory_read},
+        identity::org_action_allowed,
+    };
+    let Ok(Principal::Human { user_id }) = authorize_directory_read(caller, snapshot, now) else {
+        return false;
+    };
+    caller.projects.is_none()
+        && caller
+            .scopes
+            .iter()
+            .any(|s| matches!(s, Scope::RunbooksRead | Scope::ProjectAdmin))
+        && snapshot
+            .users
+            .get(&user_id)
+            .is_some_and(|u| org_action_allowed(u.role, OrgAction::ManageSlackApps))
+}
+
 pub async fn handle(b: &impl Backends, r: Request) -> Response {
     dispatch(b, &r)
         .await
@@ -124,27 +149,8 @@ async fn dispatch(b: &impl Backends, r: &Request) -> Result<Response, Failure> {
     // Device logins request runbooks:read by default. Do not grant
     // project administration or expose installation details to that scope.
     if path == BASE && r.method == "GET" && !r.is_browser_session() {
-        use runbook_core::{
-            credentials::{Principal, Scope, authorize_directory_read},
-            identity::org_action_allowed,
-        };
-        let denied = (403, "auth.forbidden");
-        let Principal::Human { user_id } =
-            authorize_directory_read(&caller, &snapshot, now).map_err(|_| denied)?
-        else {
-            return Err(denied);
-        };
-        if caller.projects.is_some()
-            || !caller
-                .scopes
-                .iter()
-                .any(|s| matches!(s, Scope::RunbooksRead | Scope::ProjectAdmin))
-            || !snapshot
-                .users
-                .get(&user_id)
-                .is_some_and(|u| org_action_allowed(u.role, OrgAction::ManageSlackApps))
-        {
-            return Err(denied);
+        if !may_list(&caller, &snapshot, now) {
+            return Err((403, "auth.forbidden"));
         }
         let apps = b
             .slack_apps(&caller.org_id)
